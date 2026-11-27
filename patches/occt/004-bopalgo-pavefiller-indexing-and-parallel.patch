@@ -1,0 +1,861 @@
+diff --git i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+index f1b36279..2089d2ef 100644
+--- i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
++++ w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+@@ -63,6 +63,10 @@
+ #include <IntTools_FaceFace.hxx>
+ #include <IntTools_PntOn2Faces.hxx>
+ #include <NCollection_Sequence.hxx>
++#include <OSD_Parallel.hxx>
++#include <memory>
++#include <unordered_map>
++#include <vector>
+ #include <IntTools_Tools.hxx>
+ #include <NCollection_IncAllocator.hxx>
+ #include <Precision.hxx>
+@@ -478,6 +482,35 @@ void BOPAlgo_PaveFiller::PerformFF(const Message_ProgressRange& theRange)
+     }
+   }
+ 
++  // Pre-index EF interferences with new vertices by opposite face index so PerformFF avoids
++  // O(NbFF * NbEF) full scans inside GetEFPnts.
++  std::unordered_map<int, std::vector<int>> aEFByFace;
++  {
++    const NCollection_DynamicArray<BOPDS_InterfEF>& aEFs = myDS->InterfEF();
++    for (int iEF = 0; iEF < aEFs.Length(); ++iEF)
++    {
++      const BOPDS_InterfEF& aEF = aEFs(iEF);
++      if (!aEF.HasIndexNew())
++      {
++        continue;
++      }
++      int anE, aFOpp;
++      aEF.Indices(anE, aFOpp);
++      aEFByFace[aFOpp].push_back(iEF);
++    }
++  }
++  std::unordered_map<int, NCollection_Map<int>> aFaceSubMapCache;
++  auto getFaceSubMap = [&](int nF) -> const NCollection_Map<int>& {
++    auto it = aFaceSubMapCache.find(nF);
++    if (it != aFaceSubMapCache.end())
++    {
++      return it->second;
++    }
++    NCollection_Map<int>& aMap = aFaceSubMapCache[nF];
++    GetFullShapeMap(nF, aMap);
++    return aMap;
++  };
++
+   // Prepare the pairs of faces for intersection
+   BOPAlgo_VectorOfFaceFace aVFaceFace;
+   myIterator->Initialize(TopAbs_FACE, TopAbs_FACE);
+@@ -615,7 +648,81 @@ void BOPAlgo_PaveFiller::PerformFF(const Message_ProgressRange& theRange)
+       aFaceFace.SetTolFF(aTolFF);
+       //
+       NCollection_List<IntSurf_PntOn2S> aListOfPnts;
+-      GetEFPnts(nF1, nF2, aListOfPnts);
++      {
++        const NCollection_DynamicArray<BOPDS_InterfEF>& aEFs = myDS->InterfEF();
++        const int aPairFaces[2] = {nF1, nF2};
++        for (int iSide = 0; iSide < 2; ++iSide)
++        {
++          const int nFOpp = aPairFaces[iSide];
++          const int nFOther = aPairFaces[1 - iSide];
++          auto itEF = aEFByFace.find(nFOpp);
++          if (itEF == aEFByFace.end())
++          {
++            continue;
++          }
++          const NCollection_Map<int>& aOtherSubs = getFaceSubMap(nFOther);
++          for (int iEF : itEF->second)
++          {
++            const BOPDS_InterfEF& aEF = aEFs(iEF);
++            int nE, nFOppCheck;
++            aEF.Indices(nE, nFOppCheck);
++            if (!aOtherSubs.Contains(nE))
++            {
++              continue;
++            }
++            const IntTools_CommonPrt& aCP        = aEF.CommonPart();
++            const double              aPar       = aCP.VertexParameter1();
++            const TopoDS_Edge&        aE         = (*(TopoDS_Edge*)(&myDS->Shape(nE)));
++            const TopoDS_Face&        aFOpposite = (*(TopoDS_Face*)(&myDS->Shape(nFOpp)));
++            double                    f = 0., l = 0., U1 = 0., V1 = 0., U2 = 0., V2 = 0.;
++            const occ::handle<Geom_Curve>& aCurve = BRep_Tool::Curve(aE, f, l);
++            const TopoDS_Face&        aF         = (*(TopoDS_Face*)(&myDS->Shape(nFOther)));
++            occ::handle<Geom2d_Curve> aPCurve    = BRep_Tool::CurveOnSurface(aE, aF, f, l);
++            GeomAPI_ProjectPointOnSurf& aProj    = myContext->ProjPS(aFOpposite);
++            gp_Pnt aPoint;
++            aCurve->D0(aPar, aPoint);
++            IntSurf_PntOn2S aPnt;
++            if (!aPCurve.IsNull())
++            {
++              gp_Pnt2d aP2d = aPCurve->Value(aPar);
++              aProj.Perform(aPoint);
++              if (aProj.IsDone())
++              {
++                aProj.LowerDistanceParameters(U1, V1);
++                if (nFOther == nF1)
++                {
++                  aPnt.SetValue(aP2d.X(), aP2d.Y(), U1, V1);
++                }
++                else
++                {
++                  aPnt.SetValue(U1, V1, aP2d.X(), aP2d.Y());
++                }
++                aListOfPnts.Append(aPnt);
++              }
++            }
++            else
++            {
++              GeomAPI_ProjectPointOnSurf& aProj1 = myContext->ProjPS(aF);
++              aProj1.Perform(aPoint);
++              aProj.Perform(aPoint);
++              if (aProj1.IsDone() && aProj.IsDone())
++              {
++                aProj1.LowerDistanceParameters(U1, V1);
++                aProj.LowerDistanceParameters(U2, V2);
++                if (nFOther == nF1)
++                {
++                  aPnt.SetValue(U1, V1, U2, V2);
++                }
++                else
++                {
++                  aPnt.SetValue(U2, V2, U1, V1);
++                }
++                aListOfPnts.Append(aPnt);
++              }
++            }
++          }
++        }
++      }
+       int aNbLP = aListOfPnts.Extent();
+       if (aNbLP)
+       {
+@@ -650,8 +757,35 @@ void BOPAlgo_PaveFiller::PerformFF(const Message_ProgressRange& theRange)
+   {
+     return;
+   }
++  // Prepare 3D curves and apply shifts in parallel across independent FaceFace results.
++  if (aNbFaceFace > 0)
++  {
++    OSD_Parallel::For(
++      0,
++      aNbFaceFace,
++      [&](const int theIdx) {
++        BOPAlgo_FaceFace& aFFItem = aVFaceFace.ChangeValue(theIdx);
++        if (aFFItem.IsDone() && !aFFItem.HasErrors())
++        {
++          aFFItem.PrepareLines3D(bSplitCurve);
++          aFFItem.ApplyTrsf();
++        }
++      },
++      !myRunParallel);
++  }
+   //======================================================
+   // Treatment of the results
++  std::unordered_map<int, double> aMaxVertTolCache;
++  auto getFaceMaxVertTol = [&](int nF, const TopoDS_Face& aFace) -> double {
++    auto it = aMaxVertTolCache.find(nF);
++    if (it != aMaxVertTolCache.end())
++    {
++      return it->second;
++    }
++    const double aTol = BRep_Tool::MaxTolerance(aFace, TopAbs_VERTEX);
++    aMaxVertTolCache.emplace(nF, aTol);
++    return aTol;
++  };
+ 
+   for (k = 0; k < aNbFaceFace; ++k)
+   {
+@@ -674,10 +808,6 @@ void BOPAlgo_PaveFiller::PerformFF(const Message_ProgressRange& theRange)
+     bool   bTangentFaces = aFaceFace.TangentFaces();
+     double aTolFF        = aFaceFace.TolFF();
+     //
+-    aFaceFace.PrepareLines3D(bSplitCurve);
+-    //
+-    aFaceFace.ApplyTrsf();
+-    //
+     const NCollection_Sequence<IntTools_Curve>&       aCvsX  = aFaceFace.Lines();
+     const NCollection_Sequence<IntTools_PntOn2Faces>& aPntsX = aFaceFace.Points();
+     //
+@@ -701,8 +831,8 @@ void BOPAlgo_PaveFiller::PerformFF(const Message_ProgressRange& theRange)
+     {
+       // Modify geometric expanding coefficient by topology value,
+       // since this bounding box used in sharing (vertex or edge).
+-      double aMaxVertexTol = std::max(BRep_Tool::MaxTolerance(aFaceFace.Face1(), TopAbs_VERTEX),
+-                                      BRep_Tool::MaxTolerance(aFaceFace.Face2(), TopAbs_VERTEX));
++      double aMaxVertexTol = std::max(getFaceMaxVertTol(nF1, aFaceFace.Face1()),
++                                      getFaceMaxVertTol(nF2, aFaceFace.Face2()));
+       aBoxExpandValue += aMaxVertexTol;
+     }
+     //
+@@ -838,6 +968,426 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+   // The vector aFFToRecheck contains indices of potentially problematic Face-Face intersections
+   NCollection_DynamicArray<int> aFFToRecheck;
+   StickRows                     aStickRows;
++  // Lazy per-face BVH cache for PaveBlocks ON/IN: face pave blocks stay immutable across the
++  // entire MakeBlocks loop (invalidated only if UpdateEdgeTolerance modifies an edge on a face).
++  struct FacePBEntry
++  {
++    std::vector<occ::handle<BOPDS_PaveBlock>> pbs;
++    std::vector<int>                          pbEndVerts;
++    std::vector<int>                          pbEndNewVerts;
++    std::vector<int>                          vertOnIn;
++    std::vector<int>                          fullShapes;
++    BOPTools_BoxTree                          tree;
++  };
++  std::unordered_map<int, std::unique_ptr<FacePBEntry>> aFacePBCache;
++  auto getFacePB = [&](int nF) -> FacePBEntry& {
++    auto it = aFacePBCache.find(nF);
++    if (it != aFacePBCache.end())
++    {
++      return *it->second;
++    }
++    auto entry = std::make_unique<FacePBEntry>();
++    const BOPDS_FaceInfo& aFI = myDS->FaceInfo(nF);
++    const NCollection_IndexedMap<occ::handle<BOPDS_PaveBlock>>& aOn = aFI.PaveBlocksOn();
++    const NCollection_IndexedMap<occ::handle<BOPDS_PaveBlock>>& aIn = aFI.PaveBlocksIn();
++    entry->pbs.reserve(static_cast<size_t>(aOn.Extent() + aIn.Extent()));
++    NCollection_Map<int> aSeenVerts(std::max(16, (aOn.Extent() + aIn.Extent()) * 2));
++    auto addMap = [&](const NCollection_IndexedMap<occ::handle<BOPDS_PaveBlock>>& aMap,
++                      const NCollection_IndexedMap<occ::handle<BOPDS_PaveBlock>>* aSkip) {
++      for (int idx = 1; idx <= aMap.Extent(); ++idx)
++      {
++        const occ::handle<BOPDS_PaveBlock>& aPB = aMap(idx);
++        if (aSkip != nullptr && aSkip->Contains(aPB))
++        {
++          continue;
++        }
++        int v1, v2;
++        aPB->Indices(v1, v2);
++        if (aSeenVerts.Add(v1))
++        {
++          entry->pbEndVerts.push_back(v1);
++          if (myDS->IsNewShape(v1)) entry->pbEndNewVerts.push_back(v1);
++        }
++        if (aSeenVerts.Add(v2))
++        {
++          entry->pbEndVerts.push_back(v2);
++          if (myDS->IsNewShape(v2)) entry->pbEndNewVerts.push_back(v2);
++        }
++        if (!aPB->HasEdge() || myDS->ShapeInfo(aPB->OriginalEdge()).HasFlag())
++        {
++          continue;
++        }
++        entry->pbs.push_back(aPB);
++      }
++    };
++    addMap(aOn, nullptr);
++    addMap(aIn, &aOn);
++    entry->vertOnIn.reserve(static_cast<size_t>(aFI.VerticesOn().Extent() + aFI.VerticesIn().Extent()));
++    for (const int v : aFI.VerticesOn())
++    {
++      entry->vertOnIn.push_back(v);
++    }
++    for (const int v : aFI.VerticesIn())
++    {
++      if (!aFI.VerticesOn().Contains(v))
++      {
++        entry->vertOnIn.push_back(v);
++      }
++    }
++    const NCollection_List<int>& aSubLI = myDS->ShapeInfo(nF).SubShapes();
++    entry->fullShapes.reserve(static_cast<size_t>(aSubLI.Extent()) + 1);
++    entry->fullShapes.push_back(nF);
++    for (NCollection_List<int>::Iterator itSub(aSubLI); itSub.More(); itSub.Next())
++    {
++      entry->fullShapes.push_back(itSub.Value());
++    }
++    if (!entry->pbs.empty())
++    {
++      entry->tree.SetSize(static_cast<int>(entry->pbs.size()));
++      for (size_t idx = 0; idx < entry->pbs.size(); ++idx)
++      {
++        entry->tree.Add(static_cast<int>(idx) + 1,
++                        Bnd_Tools::Bnd2BVH(myDS->ShapeInfo(entry->pbs[idx]->Edge()).Box()));
++      }
++      entry->tree.Build();
++    }
++    FacePBEntry& ref = *entry;
++    aFacePBCache.emplace(nF, std::move(entry));
++    return ref;
++  };
++  std::vector<occ::handle<BOPDS_PaveBlock>> aCandPBs;
++  auto queryTwoFaceTrees = [&](const Bnd_Box& aBox, int nF1Arg, int nF2Arg) -> bool {
++    aCandPBs.clear();
++    const auto aBvhBox = Bnd_Tools::Bnd2BVH(aBox);
++    const int aFaces[2] = {nF1Arg, nF2Arg};
++    for (int s = 0; s < 2; ++s)
++    {
++      FacePBEntry& anEntry = getFacePB(aFaces[s]);
++      if (anEntry.pbs.empty())
++      {
++        continue;
++      }
++      BOPTools_BoxTreeSelector aSelector;
++      aSelector.SetBox(aBvhBox);
++      aSelector.SetBVHSet(&anEntry.tree);
++      if (!aSelector.Select())
++      {
++        continue;
++      }
++      for (NCollection_List<int>::Iterator itS(aSelector.Indices()); itS.More(); itS.Next())
++      {
++        const occ::handle<BOPDS_PaveBlock>& aPB = anEntry.pbs[static_cast<size_t>(itS.Value() - 1)];
++        bool bDup = false;
++        if (s == 1)
++        {
++          for (const auto& prev : aCandPBs)
++          {
++            if (prev == aPB)
++            {
++              bDup = true;
++              break;
++            }
++          }
++        }
++        if (!bDup)
++        {
++          aCandPBs.push_back(aPB);
++        }
++      }
++    }
++    return !aCandPBs.empty();
++  };
++  auto isExistingPaveBlockCached = [&](const occ::handle<BOPDS_PaveBlock>& thePB,
++                                       const BOPDS_Curve&                  theNC,
++                                       const double                        theTolR3D,
++                                       int                                 nF1Arg,
++                                       int                                 nF2Arg,
++                                       const NCollection_Map<occ::handle<BOPDS_PaveBlock>>& theMPBCommon,
++                                       occ::handle<BOPDS_PaveBlock>&       aPBOutArg,
++                                       double&                             theTolNew) -> bool {
++    const IntTools_Curve& aIC = theNC.Curve();
++    double aT1L, aT2L;
++    thePB->Range(aT1L, aT2L);
++    int nV11, nV12;
++    thePB->Indices(nV11, nV12);
++    Bnd_Box aBoxP1;
++    gp_Pnt  aP1;
++    aIC.D0(aT1L, aP1);
++    aBoxP1.Add(aP1);
++    const double aTolV11 = BRep_Tool::Tolerance(TopoDS::Vertex(myDS->Shape(nV11)));
++    aBoxP1.Enlarge(aTolV11);
++    if (!queryTwoFaceTrees(aBoxP1, nF1Arg, nF2Arg))
++    {
++      return false;
++    }
++    Bnd_Box                        aBoxPm;
++    double                         aTm = IntTools_Tools::IntermediatePoint(aT1L, aT2L);
++    gp_Pnt                         aPm;
++    gp_Vec                         aVTgt1;
++    const occ::handle<Geom_Curve>& aC3d = aIC.Curve();
++    aC3d->D1(aTm, aPm, aVTgt1);
++    aBoxPm.Add(aPm);
++    bool isVtgt1Valid = aVTgt1.SquareMagnitude() > gp::Resolution();
++    if (isVtgt1Valid)
++    {
++      aVTgt1.Normalize();
++    }
++    Bnd_Box aBoxP2;
++    gp_Pnt  aP2;
++    aIC.D0(aT2L, aP2);
++    aBoxP2.Add(aP2);
++    const double aTolV12 = BRep_Tool::Tolerance(TopoDS::Vertex(myDS->Shape(nV12)));
++    aBoxP2.Enlarge(aTolV12);
++    const double aTolV1       = std::max(aTolV11, aTolV12) + myFuzzyValue;
++    double       aTolCheck    = theTolR3D + myFuzzyValue;
++    double       aMaxTolAdd   = std::min(0.001, 10. * aTolCheck);
++    bool         bFound       = false;
++    theTolNew                 = ::RealLast();
++    for (const occ::handle<BOPDS_PaveBlock>& aPB : aCandPBs)
++    {
++      int nV21, nV22;
++      aPB->Indices(nV21, nV22);
++      const double aTolV21 = BRep_Tool::Tolerance(TopoDS::Vertex(myDS->Shape(nV21)));
++      const double aTolV22 = BRep_Tool::Tolerance(TopoDS::Vertex(myDS->Shape(nV22)));
++      const double aTolV2  = std::max(aTolV21, aTolV22) + myFuzzyValue;
++      const BOPDS_ShapeInfo& aSISp  = myDS->ChangeShapeInfo(aPB->Edge());
++      const TopoDS_Edge&     aSp    = (*(TopoDS_Edge*)(&aSISp.Shape()));
++      const Bnd_Box&         aBoxSp = aSISp.Box();
++      int iFlag1 = (nV11 == nV21 || nV11 == nV22) ? 2 : 1;
++      int iFlag2 = (nV12 == nV21 || nV12 == nV22) ? 2 : (!aBoxSp.IsOut(aBoxP2) ? 1 : 0);
++      if (!iFlag2)
++      {
++        continue;
++      }
++      double aDist     = 0.;
++      double aCoeff    = 1.;
++      double aDistm1m2 = 0.;
++      int    aPEStatus = 1;
++      double aRealTol  = aTolCheck;
++      if (myDS->IsCommonBlock(aPB))
++      {
++        aRealTol = std::max(aRealTol, std::max(aTolV1, aTolV2));
++        if (theMPBCommon.Contains(aPB))
++        {
++          aRealTol *= 2.;
++        }
++      }
++      else if (iFlag1 == 2 && iFlag2 == 2)
++      {
++        bool bSkipProcessing =
++          ((nV11 == nV12) && (nV21 != nV22)) || ((nV11 != nV12) && (nV21 == nV22));
++        if (!bSkipProcessing && isVtgt1Valid)
++        {
++          BRepAdaptor_Curve aBAC2(aSp);
++          if (aIC.Type() != GeomAbs_Line || aBAC2.GetType() != GeomAbs_Line)
++          {
++            double aTldp;
++            double aTolAdd =
++              2. * std::min(aMaxTolAdd, std::max(aRealTol, std::max(aTolV1, aTolV2)));
++            aPEStatus = myContext->ComputePE(aPm, aTolAdd, aSp, aTldp, aDistm1m2);
++            if (aPEStatus == 0)
++            {
++              gp_Pnt aPm2;
++              gp_Vec aVTgt2;
++              aBAC2.D1(aTldp, aPm2, aVTgt2);
++              if (aVTgt2.SquareMagnitude() > gp::Resolution())
++              {
++                double aCos = aVTgt1.Dot(aVTgt2.Normalized());
++                if (std::abs(aCos) >= 0.9063)
++                {
++                  aRealTol = aTolAdd;
++                  aCoeff   = 2.;
++                }
++              }
++            }
++          }
++        }
++      }
++      Bnd_Box aBoxTmp = aBoxPm;
++      aBoxTmp.Enlarge(aRealTol);
++      double aDistToSp = 0.;
++      double aTx;
++      if (aBoxSp.IsOut(aBoxTmp) || aPEStatus < 0)
++      {
++        continue;
++      }
++      else if (aPEStatus == 0)
++      {
++        aDistToSp = aDistm1m2;
++      }
++      else if (aPEStatus == 1)
++      {
++        aPEStatus = myContext->ComputePE(aPm, aRealTol, aSp, aTx, aDistToSp);
++        if (aPEStatus < 0)
++        {
++          continue;
++        }
++      }
++      if (iFlag1 == 1)
++      {
++        iFlag1 = !myContext->ComputePE(aP1, aRealTol, aSp, aTx, aDist);
++        if (iFlag1 && aDistToSp < aDist)
++        {
++          aDistToSp = aDist;
++        }
++      }
++      if (iFlag2 == 1)
++      {
++        iFlag2 = !myContext->ComputePE(aP2, aRealTol, aSp, aTx, aDist);
++        if (iFlag2 && aDistToSp < aDist)
++        {
++          aDistToSp = aDist;
++        }
++      }
++      if (iFlag1 && iFlag2)
++      {
++        if (aDistToSp < theTolNew)
++        {
++          aPBOutArg = aPB;
++          theTolNew = aCoeff * aDistToSp;
++          bFound    = true;
++        }
++      }
++    }
++    return bFound;
++  };
++  auto processExistingPBCached1 = [&](const int theInt,
++                                      const int theCur,
++                                      const int nF1Arg,
++                                      const int nF2Arg,
++                                      const TopoDS_Edge& theES,
++                                      NCollection_List<occ::handle<BOPDS_PaveBlock>>& theLPBC) {
++    Bnd_Box aBoxES;
++    BRepBndLib::Add(theES, aBoxES, false);
++    if (!queryTwoFaceTrees(aBoxES, nF1Arg, nF2Arg))
++    {
++      return;
++    }
++    const double aTolES = BRep_Tool::Tolerance(theES);
++    const BOPDS_FaceInfo& aFI1L = myDS->FaceInfo(nF1Arg);
++    const BOPDS_FaceInfo& aFI2L = myDS->FaceInfo(nF2Arg);
++    for (const occ::handle<BOPDS_PaveBlock>& aPBF : aCandPBs)
++    {
++      if (aMPBAdd.Contains(aPBF))
++      {
++        continue;
++      }
++      bool bInF1 = (aFI1L.PaveBlocksOn().Contains(aPBF) || aFI1L.PaveBlocksIn().Contains(aPBF));
++      bool bInF2 = (aFI2L.PaveBlocksOn().Contains(aPBF) || aFI2L.PaveBlocksIn().Contains(aPBF));
++      if (bInF1 && bInF2)
++      {
++        aMPBAdd.Add(aPBF);
++        PreparePostTreatFF(theInt, theCur, aPBF, aMSCPB, aMVI, theLPBC);
++        continue;
++      }
++      const int nF = bInF1 ? nF2Arg : nF1Arg;
++      const NCollection_List<EdgeRangeDistance>* pList =
++        myDistances.Seek(BOPDS_Pair(aPBF->OriginalEdge(), nF));
++      if (!pList)
++      {
++        continue;
++      }
++      double aT1L, aT2L;
++      aPBF->Range(aT1L, aT2L);
++      double aDist = RealLast();
++      for (NCollection_List<EdgeRangeDistance>::Iterator itR(*pList); itR.More(); itR.Next())
++      {
++        const EdgeRangeDistance& aRangeDist = itR.Value();
++        if ((aT1L <= aRangeDist.First && aRangeDist.First <= aT2L)
++            || (aT1L <= aRangeDist.Last && aRangeDist.Last <= aT2L)
++            || (aRangeDist.First <= aT1L && aT1L <= aRangeDist.Last)
++            || (aRangeDist.First <= aT2L && aT2L <= aRangeDist.Last))
++        {
++          aDist = aRangeDist.Distance;
++          break;
++        }
++      }
++      if (aDist < RealLast())
++      {
++        const TopoDS_Edge& aEF = TopoDS::Edge(myDS->Shape(aPBF->Edge()));
++        const double aTolSum = aTolES + BRep_Tool::Tolerance(aEF);
++        if (aDist <= aTolSum)
++        {
++          aMPBAdd.Add(aPBF);
++          PreparePostTreatFF(theInt, theCur, aPBF, aMSCPB, aMVI, theLPBC);
++          NCollection_List<int>* pFaces = aPBFacesMap.ChangeSeek(aPBF);
++          if (!pFaces)
++          {
++            pFaces = aPBFacesMap.Bound(aPBF, NCollection_List<int>());
++          }
++          if (pFaces->IsEmpty() || !pFaces->Contains(nF))
++          {
++            pFaces->Append(nF);
++          }
++        }
++      }
++    }
++  };
++  auto processExistingPBCached2 = [&](const int theInt,
++                                      const int nF1Arg,
++                                      const int nF2Arg) {
++    if (aDMBV.IsEmpty())
++    {
++      return;
++    }
++    BOPDS_InterfFF& aFFL = aFFs(theInt);
++    NCollection_DynamicArray<BOPDS_Curve>& aVCL = aFFL.ChangeCurves();
++    const BOPDS_FaceInfo& aFI1L = myDS->FaceInfo(nF1Arg);
++    const BOPDS_FaceInfo& aFI2L = myDS->FaceInfo(nF2Arg);
++    for (NCollection_DataMap<int, NCollection_List<int>>::Iterator aItBV(aDMBV); aItBV.More();
++         aItBV.Next())
++    {
++      const int iC = aItBV.Key();
++      const NCollection_List<int>& aLBVL = aItBV.Value();
++      BOPDS_Curve& aNCL = aVCL.ChangeValue(iC);
++      NCollection_List<occ::handle<BOPDS_PaveBlock>>& aLPBC = aNCL.ChangePaveBlocks();
++      for (NCollection_List<int>::Iterator aItLI(aLBVL); aItLI.More(); aItLI.Next())
++      {
++        const int nV = aItLI.Value();
++        const BOPDS_ShapeInfo& aSIV = myDS->ShapeInfo(nV);
++        const Bnd_Box& aBoxV = aSIV.Box();
++        const TopoDS_Vertex& aV = *(TopoDS_Vertex*)&aSIV.Shape();
++        if (!aMVI.IsBound(aV))
++        {
++          continue;
++        }
++        if (!queryTwoFaceTrees(aBoxV, nF1Arg, nF2Arg))
++        {
++          continue;
++        }
++        for (const occ::handle<BOPDS_PaveBlock>& aPB : aCandPBs)
++        {
++          if (aPB->Pave1().Index() == nV || aPB->Pave2().Index() == nV || aMPBAdd.Contains(aPB))
++          {
++            continue;
++          }
++          const int nE = aPB->Edge();
++          const TopoDS_Edge& aE = *(TopoDS_Edge*)&myDS->ShapeInfo(nE).Shape();
++          double aT = 0., dummy = 0.;
++          if (!myContext->ComputeVE(aV, aE, aT, dummy, myFuzzyValue))
++          {
++            aMPBAdd.Add(aPB);
++            PreparePostTreatFF(theInt, iC, aPB, aMSCPB, aMVI, aLPBC);
++            bool bInF1 = (aFI1L.PaveBlocksOn().Contains(aPB) || aFI1L.PaveBlocksIn().Contains(aPB));
++            bool bInF2 = (aFI2L.PaveBlocksOn().Contains(aPB) || aFI2L.PaveBlocksIn().Contains(aPB));
++            if (!bInF1 || !bInF2)
++            {
++              const int nF = bInF1 ? nF2Arg : nF1Arg;
++              NCollection_List<int>* pFaces = aPBFacesMap.ChangeSeek(aPB);
++              if (!pFaces)
++              {
++                pFaces = aPBFacesMap.Bound(aPB, NCollection_List<int>());
++              }
++              if (pFaces->IsEmpty() || !pFaces->Contains(nF))
++              {
++                pFaces->Append(nF);
++              }
++            }
++          }
++        }
++      }
++    }
++  };
+   // aNbFF may be increased while processing this loop, because it is necessary to recheck
+   // some of Face-Face intersections to avoid missing section edges
+   // aNbFF will be increased to the number of potentially problematic Face-Face intersections
+@@ -887,48 +1437,101 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+     aMI.Clear();
+     aTmpAllocator->Reset(false);
+     //
+-    myDS->SubShapesOnIn(nF1, nF2, aMVOnIn, aMVCommon, aMPBOnIn, aMPBCommon);
++    // Compute common pave blocks & vertices by iterating the smaller face against the larger face
++    // instead of copying both faces' full PaveBlocksOn/In sets via SubShapesOnIn on every FF pair.
++    const FacePBEntry& aFE1 = getFacePB(nF1);
++    const FacePBEntry& aFE2 = getFacePB(nF2);
++    {
++      const bool bF1SmallerPB =
++        (aFI1.PaveBlocksOn().Extent() + aFI1.PaveBlocksIn().Extent()) <=
++        (aFI2.PaveBlocksOn().Extent() + aFI2.PaveBlocksIn().Extent());
++      const BOPDS_FaceInfo& aSmallFI = bF1SmallerPB ? aFI1 : aFI2;
++      const BOPDS_FaceInfo& aLargeFI = bF1SmallerPB ? aFI2 : aFI1;
++      auto findCommonPBs = [&](const NCollection_IndexedMap<occ::handle<BOPDS_PaveBlock>>& aMap) {
++        for (int idx = 1; idx <= aMap.Extent(); ++idx)
++        {
++          const occ::handle<BOPDS_PaveBlock>& aPaveBlock = aMap(idx);
++          if (aLargeFI.PaveBlocksOn().Contains(aPaveBlock) ||
++              aLargeFI.PaveBlocksIn().Contains(aPaveBlock))
++          {
++            aMPBCommon.Add(aPaveBlock);
++            int aV1, aV2;
++            aPaveBlock->Indices(aV1, aV2);
++            aMVCommon.Add(aV1);
++            aMVCommon.Add(aV2);
++          }
++        }
++      };
++      findCommonPBs(aSmallFI.PaveBlocksOn());
++      findCommonPBs(aSmallFI.PaveBlocksIn());
++
++      const bool bF1SmallerV = aFE1.vertOnIn.size() <= aFE2.vertOnIn.size();
++      const std::vector<int>& aSmallVerts = bF1SmallerV ? aFE1.vertOnIn : aFE2.vertOnIn;
++      const BOPDS_FaceInfo&   aLargeVFI   = bF1SmallerV ? aFI2 : aFI1;
++      for (const int aVIdx : aSmallVerts)
++      {
++        if (aLargeVFI.VerticesOn().Contains(aVIdx) || aLargeVFI.VerticesIn().Contains(aVIdx))
++        {
++          aMVCommon.Add(aVIdx);
++        }
++      }
++    }
+     myDS->SharedEdges(nF1, nF2, aLSE, aTmpAllocator);
+     //
+     // 1. Treat Points
+-    for (j = 0; j < aNbP; ++j)
++    if (aNbP > 0)
+     {
+-      TopoDS_Vertex            aV;
+-      BOPDS_CoupleOfPaveBlocks aCPB;
+-      //
+-      BOPDS_Point&  aNP = aVP.ChangeValue(j);
+-      const gp_Pnt& aP  = aNP.Pnt();
+-      //
+-      bExist = IsExistingVertex(aP, aTolFF, aMVOnIn);
+-      if (!bExist)
++      for (const int v : aFE1.pbEndVerts) aMVOnIn.Add(v);
++      for (const int v : aFE2.pbEndVerts) aMVOnIn.Add(v);
++      for (const int v : aFE1.vertOnIn) aMVOnIn.Add(v);
++      for (const int v : aFE2.vertOnIn) aMVOnIn.Add(v);
++      for (j = 0; j < aNbP; ++j)
+       {
+-        BOPTools_AlgoTools::MakeNewVertex(aP, aTolFF, aV);
++        TopoDS_Vertex            aV;
++        BOPDS_CoupleOfPaveBlocks aCPB;
+         //
+-        aCPB.SetIndexInterf(i);
+-        aCPB.SetIndex(j);
+-        aMSCPB.Add(aV, aCPB);
++        BOPDS_Point&  aNP = aVP.ChangeValue(j);
++        const gp_Pnt& aP  = aNP.Pnt();
++        //
++        bExist = IsExistingVertex(aP, aTolFF, aMVOnIn);
++        if (!bExist)
++        {
++          BOPTools_AlgoTools::MakeNewVertex(aP, aTolFF, aV);
++          //
++          aCPB.SetIndexInterf(i);
++          aCPB.SetIndex(j);
++          aMSCPB.Add(aV, aCPB);
++        }
+       }
++      aMVOnIn.Clear();
+     }
+     //
+     // Isolated vertices can split a section only when they belong to both faces.
+-    // Pave block endpoints also cover edge-face intersections near the section.
+-    aMVOnIn.Clear();
++    // PutPavesOnCurve ignores non-common vertices unless myDS->IsNewShape(nV) is true,
++    // so only common vertices and newly created pave-block endpoints need to populate aMVOnIn.
+     for (const int aVertexIndex : aMVCommon)
+     {
+       aMVOnIn.Add(aVertexIndex);
+     }
+-    for (const auto& aPaveBlock : aMPBOnIn)
++    for (const int v : aFE1.pbEndNewVerts)
+     {
+-      int aFirstVertex, aLastVertex;
+-      aPaveBlock->Indices(aFirstVertex, aLastVertex);
+-      aMVOnIn.Add(aFirstVertex);
+-      aMVOnIn.Add(aLastVertex);
++      aMVOnIn.Add(v);
++    }
++    for (const int v : aFE2.pbEndNewVerts)
++    {
++      aMVOnIn.Add(v);
+     }
+     //
+     // 2. Treat Curves
+     aMI.Clear();
+-    GetFullShapeMap(nF1, aMI);
+-    GetFullShapeMap(nF2, aMI);
++    for (const int nS : aFE1.fullShapes)
++    {
++      aMI.Add(nS);
++    }
++    for (const int nS : aFE2.fullShapes)
++    {
++      aMI.Add(nS);
++    }
+     aStickRows.Collect(*myDS, aMI, aMVStick, aMVEF);
+     //
+     for (j = 0; j < aNbC; ++j)
+@@ -989,29 +1592,6 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+     }
+     //
+ 
+-    BOPTools_BoxTree aPBTree;
+-    {
+-      // Fill the tree with boxes of pave blocks ON/IN
+-      // Tree will be build on first selection from the tree.
+-      const int aNbPB = aMPBOnIn.Extent();
+-      aPBTree.SetSize(aNbPB);
+-      for (int iPB = 1; iPB <= aNbPB; ++iPB)
+-      {
+-        const occ::handle<BOPDS_PaveBlock>& aPB = aMPBOnIn(iPB);
+-        if (!aPB->HasEdge())
+-        {
+-          continue;
+-        }
+-
+-        if (myDS->ShapeInfo(aPB->OriginalEdge()).HasFlag())
+-        {
+-          continue;
+-        }
+-
+-        aPBTree.Add(iPB, Bnd_Tools::Bnd2BVH(myDS->ShapeInfo(aPB->Edge()).Box()));
+-      }
+-    }
+-
+     // Added additional check of Face-Face intersection to avoid missing section edges
+     // because of sequence of Face-Face interference processing
+     bool isToRecheck = aNbC > 0 && i < aNbFFPrev;
+@@ -1062,6 +1642,8 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+         {
+           // Update edge with new tolerance
+           UpdateEdgeTolerance(nEOut, aTolNew);
++          aFacePBCache.erase(nF1);
++          aFacePBCache.erase(nF2);
+           // Update aMVTol map with new tolerances of vertices
+           UpdateSavedTolerance(myDS, nEOut, aTolNew, aMVTol);
+           continue;
+@@ -1098,7 +1680,7 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+         }
+         //
+         bExist =
+-          IsExistingPaveBlock(aPB, aNC, aTolR3D, aMPBOnIn, aPBTree, aMPBCommon, aPBOut, aTolNew);
++          isExistingPaveBlockCached(aPB, aNC, aTolR3D, nF1, nF2, aMPBCommon, aPBOut, aTolNew);
+         if (bExist)
+         {
+           bool bInF1 =
+@@ -1118,6 +1700,8 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+             if (aTolNew > aTolE)
+             {
+               UpdateEdgeTolerance(nE, aTolNew);
++              aFacePBCache.erase(nF1);
++              aFacePBCache.erase(nF2);
+               // Update aMVTol map with new tolerances of vertices
+               UpdateSavedTolerance(myDS, nE, aTolNew, aMVTol);
+             }
+@@ -1186,18 +1770,7 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+         aMVTol.UnBind(nV2);
+ 
+         // Add existing pave blocks for post treatment
+-        ProcessExistingPaveBlocks(aCurInd,
+-                                  j,
+-                                  nF1,
+-                                  nF2,
+-                                  aES,
+-                                  aMPBOnIn,
+-                                  aPBTree,
+-                                  aMSCPB,
+-                                  aMVI,
+-                                  aLPBC,
+-                                  aPBFacesMap,
+-                                  aMPBAdd);
++        processExistingPBCached1(aCurInd, j, nF1, nF2, aES, aLPBC);
+       }
+       //
+       aLPBC.RemoveFirst();
+@@ -1232,16 +1805,7 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
+       }
+     }
+     //
+-    ProcessExistingPaveBlocks(aCurInd,
+-                              nF1,
+-                              nF2,
+-                              aMPBOnIn,
+-                              aPBTree,
+-                              aDMBV,
+-                              aMSCPB,
+-                              aMVI,
+-                              aPBFacesMap,
+-                              aMPBAdd);
++    processExistingPBCached2(aCurInd, nF1, nF2);
+   } // for (i=0; i<aNbFF; ++i) {
+ 
+   // Remove "micro" section edges
+@@ -1342,13 +1906,20 @@ void BOPAlgo_PaveFiller::PostTreatFF(
+   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> VertsUnused;
+   StickRows                                                     aStickRows;
+   NCollection_Map<int>                                          IndMap;
++  occ::handle<NCollection_IncAllocator>                         aTmpAlloc = new NCollection_IncAllocator;
++  NCollection_Map<int>                                          aMV(100, aTmpAlloc);
++  NCollection_Map<int>                                          aMVEF(100, aTmpAlloc);
++  NCollection_Map<int>                                          aMI(100, aTmpAlloc);
+   for (int i = 0; i < aNbFF; i++)
+   {
+     BOPDS_InterfFF& aFF = aFFs(i);
+     int             nF1, nF2;
+     aFF.Indices(nF1, nF2);
+ 
+-    NCollection_Map<int> aMV, aMVEF, aMI;
++    aMV.Clear();
++    aMVEF.Clear();
++    aMI.Clear();
++    aTmpAlloc->Reset(false);
+     GetFullShapeMap(nF1, aMI);
+     GetFullShapeMap(nF2, aMI);
+     aStickRows.Collect(*myDS, aMI, aMV, aMVEF);

@@ -1,0 +1,15 @@
+diff --git i/adm/cmake/occt_toolkit.cmake w/adm/cmake/occt_toolkit.cmake
+index 0722d358..9cf60e65 100644
+--- i/adm/cmake/occt_toolkit.cmake
++++ w/adm/cmake/occt_toolkit.cmake
+@@ -208,6 +208,10 @@ set_target_properties (${PROJECT_NAME} PROPERTIES COMPILE_FLAGS "${PRECOMPILED_D
+                                                   SOVERSION     "${OCC_SOVERSION}"
+                                                   VERSION       "${OCC_VERSION_MAJOR}.${OCC_VERSION_MINOR}.${OCC_VERSION_MAINTENANCE}")
+ 
++if (EMSCRIPTEN AND ("${CURRENT_MODULE}" STREQUAL "DataExchange" OR "${CURRENT_MODULE}" STREQUAL "ApplicationFramework"))
++  target_compile_options (${PROJECT_NAME} PRIVATE -Oz)
++endif()
++
+ set (USED_TOOLKITS_BY_CURRENT_PROJECT)
+ set (USED_EXTERNLIB_AND_TOOLKITS)
+ 

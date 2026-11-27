@@ -1,0 +1,62 @@
+{
+  "packageName": "occt-wasm",
+  "packageVersion": "5.18.6-sjcad.1",
+  "releaseRepo": "dwaynechristopher73/sjcad-occt-wasm",
+  "releaseTag": "occt-wasm-5.18.6-sjcad.1",
+  "tarballFilename": "occt-wasm-sjcad-5.18.6-sjcad.1.tgz",
+  "tarballUrl": "https://github.com/dwaynechristopher73/sjcad-occt-wasm/releases/download/occt-wasm-5.18.6-sjcad.1/occt-wasm-sjcad-5.18.6-sjcad.1.tgz",
+  "tarballSha512": "sha512-XhHXzGxbB7nLspwkWdALV70oLKRQmBTahfkY0IeNZ5jPl11tu5hLpdnPHeMHORcH00DZatGIp8DyeH61pS6Wlg==",
+  "upstream": {
+    "occtWasmRepo": "https://github.com/andymai/occt-wasm.git",
+    "occtWasmTag": "v5.18.6",
+    "occtWasmCommit": "b0897c0420c0786ffee89af2e94e4554ce87fef5",
+    "occtRepo": "https://github.com/andymai/OCCT.git",
+    "occtBranch": "wasm-patches-v8",
+    "occtCommit": "a9620f61e167ebaef90a15d61d25ebe00a6a8720"
+  },
+  "toolchain": {
+    "emsdkVersion": "5.0.3",
+    "cmakeVersion": "3.31.6",
+    "ninjaVersion": "1.12.1"
+  },
+  "build": {
+    "stage": 2,
+    "pthreads": true,
+    "pthreadPoolMax": 6,
+    "malloc": "mimalloc",
+    "stackSizeBytes": 2097152,
+    "initialMemoryBytes": 134217728,
+    "maximumMemoryBytes": 2147483648,
+    "flto": false,
+    "useRapidJson": false,
+    "retainedHlr": true,
+    "selectiveOzModules": ["DataExchange", "ApplicationFramework"],
+    "hotO3SimdModules": ["FoundationClasses", "ModelingData", "ModelingAlgorithms"],
+    "excludedToolkits": [
+      "libTKDEIGES.a",
+      "libTKDEGLTF.a",
+      "libTKRWMesh.a",
+      "libTKDESTL.a",
+      "libTKStd.a",
+      "libTKStdL.a",
+      "libTKBin.a",
+      "libTKBinL.a",
+      "libTKBinXCAF.a",
+      "libTKBinTObj.a",
+      "libTKXml.a",
+      "libTKXmlL.a",
+      "libTKXmlXCAF.a",
+      "libTKXmlTObj.a",
+      "libTKTObj.a",
+      "libTKDEVRML.a",
+      "libTKDEOBJ.a",
+      "libTKDEPLY.a",
+      "libTKDECascade.a",
+      "libTKXMesh.a",
+      "libTKFeat.a",
+      "libTKHelix.a"
+    ],
+    "wasmBrotliBudgetBytes": 4800000,
+    "wasmBrotliHardLimitBytes": 5000000
+  }
+}

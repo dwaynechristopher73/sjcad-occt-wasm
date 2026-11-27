@@ -1,0 +1,24 @@
+diff --git i/src/FoundationClasses/TKernel/OSD/OSD_Parallel.cxx w/src/FoundationClasses/TKernel/OSD/OSD_Parallel.cxx
+index 1f7b98a2..85a59728 100644
+--- i/src/FoundationClasses/TKernel/OSD/OSD_Parallel.cxx
++++ w/src/FoundationClasses/TKernel/OSD/OSD_Parallel.cxx
+@@ -261,6 +261,19 @@ int OSD_Parallel::NbLogicalProcessors()
+   // _SC_NPROCESSORS_MAX    Max number of processors supported by platform
+   // _SC_NPROCESSORS_ONLN   Number of processors online
+   aNumLogicalProcessors = (int)sysconf(_SC_NPROCESSORS_ONLN);
++  #ifdef __EMSCRIPTEN__
++  // Bound OCCT's thread pool to at most 7 logical workers (6 pthread workers + 1 calling thread)
++  // so OSD_ThreadPool never exceeds the pre-allocated PTHREAD_POOL_SIZE (<= 6) inside Dedicated
++  // Web Workers (preventing dynamic pthread_create deadlocks and protecting P-02 <= 800 ms).
++  if (aNumLogicalProcessors < 1)
++  {
++    aNumLogicalProcessors = 1;
++  }
++  else if (aNumLogicalProcessors > 7)
++  {
++    aNumLogicalProcessors = 7;
++  }
++  #endif
+ #endif
+   return aNumLogicalProcessors;
+ }

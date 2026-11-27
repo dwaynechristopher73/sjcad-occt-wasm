@@ -1,0 +1,464 @@
+diff --git i/ts/package.json w/ts/package.json
+index 72d93af..db8e791 100644
+--- i/ts/package.json
++++ w/ts/package.json
+@@ -1,8 +1,9 @@
+ {
+   "name": "occt-wasm",
+-  "version": "5.18.6",
++  "version": "5.18.6-sjcad.1",
+   "description": "OpenCascade (OCCT) compiled to WebAssembly with a clean TypeScript API",
+   "type": "module",
++  "sideEffects": false,
+   "exports": {
+     ".": {
+       "import": "./dist/index.js",
+@@ -16,7 +17,8 @@
+     "./dist/occt-wasm.wasm": "./dist/occt-wasm.wasm"
+   },
+   "files": [
+-    "dist/"
++    "dist/",
++    "THIRD_PARTY_NOTICES.md"
+   ],
+   "scripts": {
+     "build": "tsgo",
+diff --git i/ts/src/index.ts w/ts/src/index.ts
+index 93f2d6a..3027ebe 100644
+--- i/ts/src/index.ts
++++ w/ts/src/index.ts
+@@ -39,6 +39,7 @@ export {
+     type FillSurfaceBoundary,
+     type FillSurfaceOptions,
+     type FilletRadius,
++    type GeomToleranceInfo,
+     type GLTFExportOptions,
+     type InitOptions,
+     type LabelInfo,
+@@ -87,18 +88,6 @@ export {
+     type ViewName,
+ } from "./svg.js";
+ 
+-export {
+-    renderMultiviewPNG,
+-    renderShapePNG,
+-    type MultiviewPngOptions,
+-    type PngViewOptions,
+-} from "./png.js";
+-import {
+-    renderMultiviewPNG as renderMultiviewPNGImpl,
+-    renderShapePNG as renderShapePNGImpl,
+-    type MultiviewPngOptions,
+-    type PngViewOptions,
+-} from "./png.js";
+ import {
+     renderMultiviewSVG as renderMultiviewSVGImpl,
+     renderShapeSVG as renderShapeSVGImpl,
+@@ -148,7 +137,7 @@ import type {
+     UVBounds,
+     Vec3,
+ } from "./types.js";
+-import { BooleanGlue, JoinType, SweepContact, SweepLaw, SweepMode, TransitionMode, wrap, wrapAsync } from "./types.js";
++import { BooleanGlue, JoinType, SweepContact, SweepLaw, SweepMode, TransitionMode, wrap } from "./types.js";
+ import { SHAPE_TYPES, SHAPE_ORIENTATIONS, POINT_CLASSIFICATIONS } from "./types.js";
+ import type {
+     OcctWasmModule,
+@@ -313,9 +302,9 @@ export class OcctKernel {
+         } else if (wasmSource) {
+             // String or URL — use locateFile
+             const location = wasmSource instanceof URL ? wasmSource.href : wasmSource;
+-            moduleOpts["locateFile"] = (path: string) => {
++            moduleOpts["locateFile"] = (path: string, prefix = "") => {
+                 if (path.endsWith(".wasm")) return location;
+-                return path;
++                return `${prefix}${path}`;
+             };
+         }
+         // When no source is given, Emscripten's default locateFile resolves
+@@ -1714,33 +1703,6 @@ export class OcctKernel {
+         );
+     }
+ 
+-    /**
+-     * Import an STL mesh. A string is ASCII STL; bytes may be binary or ASCII
+-     * STL and are passed through untouched (no text decoding).
+-     */
+-    importStl(data: string | ArrayBuffer | Uint8Array): ShapeHandle {
+-        return wrap("importStl", () => {
+-            if (typeof data === "string") return handle(this.#raw.importStl(data));
+-            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+-            return handle(this.#raw.importStlBinary(bytes));
+-        });
+-    }
+-
+-    /**
+-     * Export STL. Binary STL (the default) comes back as bytes; pass
+-     * `ascii: true` for the text format as a string.
+-     */
+-    exportStl(shape: ShapeHandle, linearDeflection?: number, ascii?: false): Uint8Array;
+-    exportStl(shape: ShapeHandle, linearDeflection: number | undefined, ascii: true): string;
+-    exportStl(shape: ShapeHandle, linearDeflection: number | undefined, ascii: boolean): string | Uint8Array;
+-    exportStl(shape: ShapeHandle, linearDeflection = 0.1, ascii = false): string | Uint8Array {
+-        return wrap("exportStl", () =>
+-            ascii
+-                ? this.#raw.exportStl(shape, linearDeflection, true)
+-                : this.#raw.exportStlBinary(shape, linearDeflection),
+-        );
+-    }
+-
+     toBREP(shape: ShapeHandle): string {
+         return wrap("toBREP", () => this.#raw.toBREP(shape));
+     }
+@@ -2331,24 +2293,6 @@ export class OcctKernel {
+         return wrap("toMultiviewSVG", () => renderMultiviewSVGImpl(this, shape, options));
+     }
+ 
+-    /**
+-     * The same drawing as {@link toSVG}, rasterised to PNG bytes. Async
+-     * because the encoder compresses through the platform's
+-     * CompressionStream.
+-     */
+-    toPNG(shape: ShapeHandle, view: ViewName = "front", options: PngViewOptions = {}): Promise<Uint8Array> {
+-        return wrapAsync("toPNG", () => renderShapePNGImpl(this, shape, view, options));
+-    }
+-
+-    /**
+-     * The same drawing as {@link toMultiviewSVG}, rasterised to PNG bytes.
+-     * For consumers that cannot render SVG -- image viewers, READMEs, and
+-     * vision models that take raster input only.
+-     */
+-    toMultiviewPNG(shape: ShapeHandle, options: MultiviewPngOptions = {}): Promise<Uint8Array> {
+-        return wrapAsync("toMultiviewPNG", () => renderMultiviewPNGImpl(this, shape, options));
+-    }
+-
+     // =======================================================================
+     // Modifiers
+     // =======================================================================
+@@ -2908,6 +2852,7 @@ export class OcctKernel {
+     [Symbol.dispose](): void {
+         kernelRegistry.unregister(this);
+         try {
++            this.#raw.shutdownThreadPool?.();
+             this.#raw.releaseAll();
+             this.#raw.delete();
+         } catch {
+@@ -2915,6 +2860,11 @@ export class OcctKernel {
+             // following Embind teardown conventions) — ignore, matching the
+             // FinalizationRegistry callback's behavior.
+         }
++        try {
++            this.#module.PThread?.terminateAllThreads?.();
++        } catch {
++            // Ignore teardown errors if worker pool was already terminated.
++        }
+     }
+ 
+     // =======================================================================
+@@ -3137,11 +3087,12 @@ export class OcctKernel {
+     }
+ 
+     #curvatureDataFromEmbind(vec: EmbindVectorF64): CurvatureData {
++        // C++ facade::surfaceCurvature pushes {mean, gaussian, maxK, minK}.
+         const result: CurvatureData = {
+-            min: vec.get(0),
+-            max: vec.get(1),
+-            gaussian: vec.get(2),
+-            mean: vec.get(3),
++            mean: vec.get(0),
++            gaussian: vec.get(1),
++            max: vec.get(2),
++            min: vec.get(3),
+         };
+         vec.delete();
+         return result;
+diff --git i/ts/src/raw-types.ts w/ts/src/raw-types.ts
+index 1a63484..37d29ee 100644
+--- i/ts/src/raw-types.ts
++++ w/ts/src/raw-types.ts
+@@ -41,6 +41,10 @@ export interface OcctWasmModule {
+      * already throw a decoded `Error`, so they never hand one to a caller.
+      */
+     getExceptionMessage?(e: unknown): [type: string, message: string];
++    /** Emscripten pthread manager (present in `-pthread` builds) for clean worker shutdown. */
++    PThread?: {
++        terminateAllThreads?(): void;
++    };
+ }
+ 
+ export interface RawMeshData {
+@@ -379,10 +383,6 @@ export interface OcctRawKernel {
+      * ("AP203", "AP214", "AP242"), both case-insensitive; "" keeps the default (mm, AP214).
+      */
+     exportStepWithOptions(id: number, unit: string, schema: string): string;
+-    importStl(data: string): number;
+-    importStlBinary(data: Uint8Array): number;
+-    exportStl(id: number, linearDeflection: number, ascii: boolean): string;
+-    exportStlBinary(id: number, linearDeflection: number): Uint8Array;
+     toBREP(id: number): string;
+     fromBREP(data: string): number;
+     /** @deprecated Writes /tmp/export.brep.bin and returns its path; use `toBREPBinary`. */
+@@ -514,6 +514,15 @@ export interface OcctRawKernel {
+     xcafAddShape(docId: number, shapeId: number): number;
+     xcafAddAssembly(docId: number, shapeId: number): number;
+     xcafAddComponent(docId: number, parentTag: number, shapeId: number, tx: number, ty: number, tz: number, rx: number, ry: number, rz: number): number;
++    xcafAddComponentMatrix(docId: number, parentTag: number, shapeId: number, matrix12: readonly number[]): number;
++    xcafAddComponentRef(docId: number, parentTag: number, prototypeTag: number, matrix12: readonly number[]): number;
++    xcafAddDatum(docId: number, shapeTag: number, name: string, description: string, identification: string): number;
++    xcafAddGeomTolerance(docId: number, shapeTag: number, tolType: number, value: number, datumTags: readonly number[], name: string): number;
++    xcafGetGeomTolerances(docId: number): {
++        size(): number;
++        get(i: number): { labelId: number; tolType: number; value: number; name: string; datumNames: string };
++        delete(): void;
++    };
+     xcafSetColor(docId: number, tag: number, r: number, g: number, b: number): void;
+     xcafSetName(docId: number, tag: number, name: string): void;
+     xcafGetLabelInfo(docId: number, tag: number): { labelId: number; name: string; hasColor: boolean; r: number; g: number; b: number; isAssembly: boolean; isComponent: boolean; shapeId: number };
+@@ -527,9 +536,7 @@ export interface OcctRawKernel {
+     xcafExportSTEPWithUnit(docId: number, unit: string): string;
+     xcafExportSTEPWithOptions(docId: number, unit: string, schema: string): string;
+     xcafImportSTEP(stepData: string): number;
+-    /** @deprecated Writes /tmp/xcaf_export.glb and returns its path; use `xcafExportGLB`. */
+-    xcafExportGLTF(docId: number, linDefl: number, angDefl: number): string;
+-    xcafExportGLB(docId: number, linDefl: number, angDefl: number): Uint8Array;
++    shutdownThreadPool?(): void;
+ 
+     // Bulk array marshalling — move large arrays in one HEAP copy instead of
+     // N per-element push_back() boundary crossings.
+diff --git i/ts/src/types.ts w/ts/src/types.ts
+index 31a0e56..5464331 100644
+--- i/ts/src/types.ts
++++ w/ts/src/types.ts
+@@ -267,6 +267,20 @@ export interface LabelInfo {
+     shapeHandle: ShapeHandle | null;
+ }
+ 
++/** Semantic geometric tolerance entry read from XCAFDoc_DimTolTool (X-04 spike). */
++export interface GeomToleranceInfo {
++    /** Numeric label ID within the document. */
++    labelId: number;
++    /** OCCT XCAFDimTolObjects_GeomToleranceType enum value (1..15). */
++    tolType: number;
++    /** Tolerance zone value in millimeters. */
++    value: number;
++    /** Semantic name (empty string if unset). */
++    name: string;
++    /** Referenced datum identifiers in frame order. */
++    datumNames: string[];
++}
++
+ /** Options for glTF export via XCAF. */
+ export interface GLTFExportOptions {
+     /** Maximum chord deviation for mesh generation. */
+diff --git i/ts/src/worker.ts w/ts/src/worker.ts
+index 8d022ee..1e35b48 100644
+--- i/ts/src/worker.ts
++++ w/ts/src/worker.ts
+@@ -114,10 +114,6 @@ export interface OcctWorkerProxy {
+     // I/O
+     importStep(data: string | ArrayBuffer): Promise<ShapeHandle>;
+     exportStep(shape: ShapeHandle, options?: StepExportOptions): Promise<string>;
+-    importStl(data: string | ArrayBuffer | Uint8Array): Promise<ShapeHandle>;
+-    exportStl(shape: ShapeHandle, linearDeflection?: number, ascii?: false): Promise<Uint8Array>;
+-    exportStl(shape: ShapeHandle, linearDeflection: number | undefined, ascii: true): Promise<string>;
+-    exportStl(shape: ShapeHandle, linearDeflection: number | undefined, ascii: boolean): Promise<string | Uint8Array>;
+     toBREP(shape: ShapeHandle): Promise<string>;
+     fromBREP(data: string): Promise<ShapeHandle>;
+     cacheStep(data: string | ArrayBuffer): Promise<string>;
+diff --git i/ts/src/xcaf-document.ts w/ts/src/xcaf-document.ts
+index 8dc85e3..7818fe3 100644
+--- i/ts/src/xcaf-document.ts
++++ w/ts/src/xcaf-document.ts
+@@ -24,7 +24,7 @@ import type {
+     LabelOptions,
+     AddShapeOptions,
+     AddChildOptions,
+-    GLTFExportOptions,
++    GeomToleranceInfo,
+     StepExportOptions,
+ } from "./types.js";
+ import { OcctError, OcctErrorCode, wrap } from "./types.js";
+@@ -46,6 +46,38 @@ export interface RawXCAFKernel {
+         ry: number,
+         rz: number,
+     ): number;
++    xcafAddComponentMatrix(
++        docId: number,
++        parentTag: number,
++        shapeId: number,
++        matrix12: readonly number[],
++    ): number;
++    xcafAddComponentRef(
++        docId: number,
++        parentTag: number,
++        prototypeTag: number,
++        matrix12: readonly number[],
++    ): number;
++    xcafAddDatum(
++        docId: number,
++        shapeTag: number,
++        name: string,
++        description: string,
++        identification: string,
++    ): number;
++    xcafAddGeomTolerance(
++        docId: number,
++        shapeTag: number,
++        tolType: number,
++        value: number,
++        datumTags: readonly number[],
++        name: string,
++    ): number;
++    xcafGetGeomTolerances(docId: number): {
++        size(): number;
++        get(i: number): { labelId: number; tolType: number; value: number; name: string; datumNames: string };
++        delete(): void;
++    };
+     xcafSetColor(docId: number, tag: number, r: number, g: number, b: number): void;
+     xcafSetName(docId: number, tag: number, name: string): void;
+     xcafGetLabelInfo(
+@@ -81,7 +113,6 @@ export interface RawXCAFKernel {
+     xcafExportSTEPWithUnit(docId: number, unit: string): string;
+     xcafExportSTEPWithOptions(docId: number, unit: string, schema: string): string;
+     xcafImportSTEP(stepData: string): number;
+-    xcafExportGLB(docId: number, linDefl: number, angDefl: number): Uint8Array;
+ }
+ 
+ /** @deprecated glTF export no longer goes through the Emscripten FS. */
+@@ -172,6 +203,97 @@ export class XCAFDocument {
+         return tag(t);
+     }
+ 
++    /** Add a shape as a child component placed by an exact 3x4 row-major affine matrix. */
++    addChildMatrix(
++        parent: LabelTag,
++        shape: ShapeHandle,
++        matrix12: readonly number[],
++        options?: LabelOptions,
++    ): LabelTag {
++        this.#ensureOpen();
++        const t = wrap("xcafAddComponentMatrix", () =>
++            this.#raw.xcafAddComponentMatrix(this.#docId, parent, shape, [...matrix12]),
++        );
++        this.#applyOptions(t, options);
++        return tag(t);
++    }
++
++    /** Add a placed reference to an existing prototype label using an exact 3x4 row-major matrix. */
++    addChildRef(
++        parent: LabelTag,
++        prototypeLabel: LabelTag,
++        matrix12: readonly number[],
++        options?: LabelOptions,
++    ): LabelTag {
++        this.#ensureOpen();
++        const t = wrap("xcafAddComponentRef", () =>
++            this.#raw.xcafAddComponentRef(this.#docId, parent, prototypeLabel, [...matrix12]),
++        );
++        this.#applyOptions(t, options);
++        return tag(t);
++    }
++
++    /** Attach a semantic GD&T datum to a part or sub-shape label (X-04 spike). */
++    addDatum(
++        shapeLabel: LabelTag,
++        name: string,
++        description = "",
++        identification = name,
++    ): LabelTag {
++        this.#ensureOpen();
++        const t = wrap("xcafAddDatum", () =>
++            this.#raw.xcafAddDatum(this.#docId, shapeLabel, name, description, identification),
++        );
++        return tag(t);
++    }
++
++    /** Attach a semantic geometric tolerance to a part or sub-shape label (X-04 spike). */
++    addGeomTolerance(
++        shapeLabel: LabelTag,
++        tolType: number,
++        value: number,
++        datumLabels: readonly LabelTag[] = [],
++        name = "",
++    ): LabelTag {
++        this.#ensureOpen();
++        const t = wrap("xcafAddGeomTolerance", () =>
++            this.#raw.xcafAddGeomTolerance(
++                this.#docId,
++                shapeLabel,
++                tolType,
++                value,
++                [...datumLabels],
++                name,
++            ),
++        );
++        return tag(t);
++    }
++
++    /** Read all geometric tolerances stored in this XCAF document (X-04 spike). */
++    getGeomTolerances(): GeomToleranceInfo[] {
++        this.#ensureOpen();
++        const vec = wrap("xcafGetGeomTolerances", () =>
++            this.#raw.xcafGetGeomTolerances(this.#docId),
++        );
++        try {
++            const result: GeomToleranceInfo[] = [];
++            for (let i = 0; i < vec.size(); i++) {
++                const item = vec.get(i);
++                const datumNames = item.datumNames.length > 0 ? item.datumNames.split(",") : [];
++                result.push({
++                    labelId: item.labelId,
++                    tolType: item.tolType,
++                    value: item.value,
++                    name: item.name,
++                    datumNames,
++                });
++            }
++            return result;
++        } finally {
++            vec.delete();
++        }
++    }
++
+     /** Set color on an existing label. */
+     setColor(label: LabelTag, color: Color3): void {
+         this.#ensureOpen();
+@@ -295,27 +417,6 @@ export class XCAFDocument {
+         );
+     }
+ 
+-    /**
+-     * Export as glTF binary (.glb). Returns raw bytes as Uint8Array.
+-     *
+-     * An `fs` in the options is ignored; the export no longer goes through
+-     * the Emscripten FS.
+-     */
+-    exportGLTF(options?: GLTFExportOptions & { fs?: EmscriptenFS }): Uint8Array;
+-    /** @deprecated The Emscripten FS is no longer needed: call `exportGLTF(options)`. */
+-    exportGLTF(fs: EmscriptenFS, options?: GLTFExportOptions): Uint8Array;
+-    exportGLTF(
+-        fsOrOptions?: EmscriptenFS | (GLTFExportOptions & { fs?: EmscriptenFS }),
+-        maybeOptions?: GLTFExportOptions,
+-    ): Uint8Array {
+-        this.#ensureOpen();
+-        const legacy = fsOrOptions !== undefined && "readFile" in fsOrOptions && "unlink" in fsOrOptions;
+-        const options = legacy ? maybeOptions : (fsOrOptions as GLTFExportOptions | undefined);
+-        const linDefl = options?.linearDeflection ?? 0.1;
+-        const angDefl = options?.angularDeflection ?? 0.5;
+-        return wrap("xcafExportGLB", () => this.#raw.xcafExportGLB(this.#docId, linDefl, angDefl));
+-    }
+-
+     /** Close the document and free OCCT resources. */
+     close(): void {
+         if (this.#closed) return;
+diff --git i/ts/tsconfig.json w/ts/tsconfig.json
+index f79e89e..d3e9741 100644
+--- i/ts/tsconfig.json
++++ w/ts/tsconfig.json
+@@ -16,5 +16,6 @@
+     "noUnusedParameters": true,
+     "skipLibCheck": true
+   },
+-  "include": ["src"]
++  "include": ["src"],
++  "exclude": ["src/png.ts"]
+ }
