@@ -1,0 +1,54 @@
+diff --git i/src/ModelingAlgorithms/TKBool/BRepFill/BRepFill_Filling.cxx w/src/ModelingAlgorithms/TKBool/BRepFill/BRepFill_Filling.cxx
+index 6aa79572..590a94d4 100644
+--- i/src/ModelingAlgorithms/TKBool/BRepFill/BRepFill_Filling.cxx
++++ w/src/ModelingAlgorithms/TKBool/BRepFill/BRepFill_Filling.cxx
+@@ -314,6 +314,22 @@ void BRepFill_Filling::AddConstraints(
+     CurEdge  = SeqOfConstraints(i).myEdge;
+     CurFace  = SeqOfConstraints(i).myFace;
+     CurOrder = SeqOfConstraints(i).myOrder;
++    int aTangOrder = 0;
++    switch (CurOrder)
++    {
++      case GeomAbs_C0:
++        aTangOrder = 0;
++        break;
++      case GeomAbs_G1:
++        aTangOrder = 1;
++        break;
++      case GeomAbs_G2:
++        aTangOrder = 2;
++        break;
++      default:
++        aTangOrder = static_cast<int>(CurOrder);
++        break;
++    }
+ 
+     if (CurFace.IsNull())
+     {
+@@ -322,7 +338,7 @@ void BRepFill_Filling::AddConstraints(
+         occ::handle<BRepAdaptor_Curve> HCurve = new BRepAdaptor_Curve();
+         HCurve->Initialize(CurEdge);
+         const occ::handle<Adaptor3d_Curve>& aHCurve = HCurve; // to avoid ambiguity
+-        Constr = new BRepFill_CurveConstraint(aHCurve, CurOrder, myNbPtsOnCur, myTol3d);
++        Constr = new BRepFill_CurveConstraint(aHCurve, aTangOrder, myNbPtsOnCur, myTol3d);
+       }
+       else
+       { // Pas de representation Topologique
+@@ -347,7 +363,7 @@ void BRepFill_Filling::AddConstraints(
+           new Adaptor3d_CurveOnSurface(CurvOnSurf);
+ 
+         Constr = new GeomPlate_CurveConstraint(HCurvOnSurf,
+-                                               CurOrder,
++                                               aTangOrder,
+                                                myNbPtsOnCur,
+                                                myTol3d,
+                                                myTolAng,
+@@ -367,7 +383,7 @@ void BRepFill_Filling::AddConstraints(
+       occ::handle<Adaptor3d_CurveOnSurface> HCurvOnSurf = new Adaptor3d_CurveOnSurface(CurvOnSurf);
+ 
+       Constr = new BRepFill_CurveConstraint(HCurvOnSurf,
+-                                            CurOrder,
++                                            aTangOrder,
+                                             myNbPtsOnCur,
+                                             myTol3d,
+                                             myTolAng,

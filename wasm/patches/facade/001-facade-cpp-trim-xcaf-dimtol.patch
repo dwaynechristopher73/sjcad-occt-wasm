@@ -1,0 +1,941 @@
+diff --git i/facade/generated/bindings.cpp w/facade/generated/bindings.cpp
+index 44d1878..a778af7 100644
+--- i/facade/generated/bindings.cpp
++++ w/facade/generated/bindings.cpp
+@@ -136,6 +136,15 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
+         .property("lastShapeIndexed", &EvolutionData::lastShapeIndexed)
+         .property("spineGeneratedIndexed", &EvolutionData::spineGeneratedIndexed);
+ 
++    // XCAFGeomToleranceInfo
++    value_object<XCAFGeomToleranceInfo>("XCAFGeomToleranceInfo")
++        .field("labelId", &XCAFGeomToleranceInfo::labelId)
++        .field("tolType", &XCAFGeomToleranceInfo::tolType)
++        .field("value", &XCAFGeomToleranceInfo::value)
++        .field("name", &XCAFGeomToleranceInfo::name)
++        .field("datumNames", &XCAFGeomToleranceInfo::datumNames);
++    register_vector<XCAFGeomToleranceInfo>("VectorXCAFGeomToleranceInfo");
++
+     // XCAFLabelInfo
+     value_object<XCAFLabelInfo>("XCAFLabelInfo")
+         .field("labelId", &XCAFLabelInfo::labelId)
+@@ -348,14 +357,6 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
+         .function("exportStep", &OcctKernel::exportStep)
+         .function("exportStepWithUnit", &OcctKernel::exportStepWithUnit)
+         .function("exportStepWithOptions", &OcctKernel::exportStepWithOptions)
+-        .function("exportStl", &OcctKernel::exportStl)
+-        .function("importStl", &OcctKernel::importStl)
+-        .function("exportStlBinary", +[](OcctKernel& kernel, uint32_t id, double linearDeflection) {
+-            const std::string bytes = kernel.exportStlBinary(id, linearDeflection);
+-            return val::global("Uint8Array").new_(typed_memory_view(
+-                bytes.size(), reinterpret_cast<const uint8_t*>(bytes.data())));
+-        })
+-        .function("importStlBinary", &OcctKernel::importStlBinary)
+         .function("toBREP", &OcctKernel::toBREP)
+         .function("fromBREP", &OcctKernel::fromBREP)
+         .function("toBREPBinary", +[](OcctKernel& kernel, uint32_t id) {
+@@ -368,7 +369,6 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
+         // vfs
+         .function("exportBrepBinary", &OcctKernel::exportBrepBinary)
+         .function("importBrepBinary", &OcctKernel::importBrepBinary)
+-        .function("xcafExportGLTF", &OcctKernel::xcafExportGLTF)
+ 
+         // evolution
+         .function("extrudeWithHistory", &OcctKernel::extrudeWithHistory)
+@@ -414,6 +414,7 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
+         .function("releaseSince", &OcctKernel::releaseSince)
+         .function("getShapeCount", &OcctKernel::getShapeCount)
+         .function("makeNullShape", &OcctKernel::makeNullShape)
++        .function("shutdownThreadPool", &OcctKernel::shutdownThreadPool)
+ 
+         // xcaf
+         .function("xcafNewDocument", &OcctKernel::xcafNewDocument)
+@@ -421,6 +422,17 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
+         .function("xcafAddShape", &OcctKernel::xcafAddShape)
+         .function("xcafAddAssembly", &OcctKernel::xcafAddAssembly)
+         .function("xcafAddComponent", &OcctKernel::xcafAddComponent)
++        .function("xcafAddComponentMatrix", +[](OcctKernel& kernel, uint32_t docId, int parentLabelId, uint32_t shapeId, val m12) {
++            return kernel.xcafAddComponentMatrix(docId, parentLabelId, shapeId, vecFromJSArray<double>(m12));
++        })
++        .function("xcafAddComponentRef", +[](OcctKernel& kernel, uint32_t docId, int parentLabelId, int prototypeLabelId, val m12) {
++            return kernel.xcafAddComponentRef(docId, parentLabelId, prototypeLabelId, vecFromJSArray<double>(m12));
++        })
++        .function("xcafAddDatum", &OcctKernel::xcafAddDatum)
++        .function("xcafAddGeomTolerance", +[](OcctKernel& kernel, uint32_t docId, int shapeLabelId, int tolType, double value, val datumLabelIds, const std::string& name) {
++            return kernel.xcafAddGeomTolerance(docId, shapeLabelId, tolType, value, vecFromJSArray<int>(datumLabelIds), name);
++        })
++        .function("xcafGetGeomTolerances", &OcctKernel::xcafGetGeomTolerances)
+         .function("xcafSetColor", &OcctKernel::xcafSetColor)
+         .function("xcafSetName", &OcctKernel::xcafSetName)
+         .function("xcafGetLabelInfo", &OcctKernel::xcafGetLabelInfo)
+@@ -434,11 +446,6 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
+         .function("xcafExportSTEPWithUnit", &OcctKernel::xcafExportSTEPWithUnit)
+         .function("xcafExportSTEPWithOptions", &OcctKernel::xcafExportSTEPWithOptions)
+         .function("xcafImportSTEP", &OcctKernel::xcafImportSTEP)
+-        .function("xcafExportGLB", +[](OcctKernel& kernel, uint32_t docId, double linDeflection, double angDeflection) {
+-            const std::string bytes = kernel.xcafExportGLB(docId, linDeflection, angDeflection);
+-            return val::global("Uint8Array").new_(typed_memory_view(
+-                bytes.size(), reinterpret_cast<const uint8_t*>(bytes.data())));
+-        })
+ 
+         // marshal
+         .function("allocBytes", &OcctKernel::allocBytes)
+diff --git i/facade/generated/kernel.cpp w/facade/generated/kernel.cpp
+index f6e1b5c..f64925f 100644
+--- i/facade/generated/kernel.cpp
++++ w/facade/generated/kernel.cpp
+@@ -121,7 +121,6 @@
+ #include <Poly_Triangulation.hxx>
+ #include <Precision.hxx>
+ #include <Quantity_Color.hxx>
+-#include <RWGltf_CafWriter.hxx>
+ #include <STEPCAFControl_Reader.hxx>
+ #include <STEPControl_Reader.hxx>
+ #include <ShapeAnalysis.hxx>
+@@ -133,10 +132,9 @@
+ #include <ShapeUpgrade_UnifySameDomain.hxx>
+ #include <Standard_Failure.hxx>
+ #include <Standard_Real.hxx>
+-#include <StlAPI_Reader.hxx>
+-#include <StlAPI_Writer.hxx>
+ #include <TCollection_AsciiString.hxx>
+ #include <TCollection_ExtendedString.hxx>
++#include <TCollection_HAsciiString.hxx>
+ #include <TDF_Label.hxx>
+ #include <TDataStd_Name.hxx>
+ #include <TDocStd_Application.hxx>
+@@ -156,9 +154,15 @@
+ #include <TopoDS_Iterator.hxx>
+ #include <TopoDS_Shape.hxx>
+ #include <TopoDS_Wire.hxx>
++#include <XCAFDimTolObjects_DatumObject.hxx>
++#include <XCAFDimTolObjects_GeomToleranceObject.hxx>
++#include <XCAFDimTolObjects_GeomToleranceType.hxx>
+ #include <XCAFDoc_ColorTool.hxx>
+ #include <XCAFDoc_ColorType.hxx>
++#include <XCAFDoc_Datum.hxx>
++#include <XCAFDoc_DimTolTool.hxx>
+ #include <XCAFDoc_DocumentTool.hxx>
++#include <XCAFDoc_GeomTolerance.hxx>
+ #include <XCAFDoc_ShapeTool.hxx>
+ #include <algorithm>
+ #include <cmath>
+@@ -407,10 +411,21 @@ static void recoverLostFuse(BRepAlgoAPI_BooleanOperation& op,
+         const auto vanished = [&](const TopoDS_Shape& shape) {
+             TopExp_Explorer ex(shape, TopAbs_FACE);
+             if (!ex.More()) return false;
++            const bool hasHist = op.HasHistory();
++            const auto* builder = hasHist ? nullptr : op.Builder();
+             for (; ex.More(); ex.Next()) {
+                 if (kept.Contains(ex.Current())) return false;
+-                for (const TopoDS_Shape& piece : op.Modified(ex.Current())) {
+-                    if (kept.Contains(piece)) return false;
++                if (hasHist) {
++                    for (const TopoDS_Shape& piece : op.Modified(ex.Current())) {
++                        if (kept.Contains(piece)) return false;
++                    }
++                } else if (builder != nullptr) {
++                    const auto* imgs = builder->Images().Seek(ex.Current());
++                    if (imgs != nullptr) {
++                        for (const TopoDS_Shape& piece : *imgs) {
++                            if (kept.Contains(piece)) return false;
++                        }
++                    }
+                 }
+             }
+             return true;
+@@ -1831,6 +1846,8 @@ EvolutionData OcctKernel::booleanOp(int opCode, std::vector<uint32_t> argIds, st
+         default: throw std::runtime_error("booleanOp: glue must be 0 (off), 1 (shift) or 2 (full)");
+         }
+         if (fuzzyValue > 0.0) op->SetFuzzyValue(fuzzyValue);
++        const bool collectHistory = hashUpperBound > 0;
++        op->SetToFillHistory(collectHistory);
+         op->SetRunParallel(true);
+         op->SetUseOBB(allFinite(args) && allFinite(tools));
+         op->Build();
+@@ -1850,9 +1867,15 @@ EvolutionData OcctKernel::booleanOp(int opCode, std::vector<uint32_t> argIds, st
+             options.linearTolerance = op->FuzzyValue();
+             options.angularTolerance = simplifyAngularTolerance;
+             options.concatBSplines = true;
+-            Handle(BRepTools_History) simplified;
+-            result = unifyCopy(result, options, &simplified);
+-            op->History()->Merge(simplified);
++            if (collectHistory) {
++                Handle(BRepTools_History) simplified;
++                result = unifyCopy(result, options, &simplified);
++                if (!result.IsSame(op->Shape()) && !simplified.IsNull()) {
++                    op->History()->Merge(simplified);
++                }
++            } else {
++                result = unifyCopy(result, options, nullptr);
++            }
+         }
+         EvolutionData evo;
+         evo.resultId = store(result);
+@@ -5199,57 +5222,6 @@ std::string OcctKernel::exportStepWithOptions(uint32_t id, const std::string& un
+     }
+ }
+ 
+-std::string OcctKernel::exportStl(uint32_t id, double linearDeflection, bool ascii) {
+-    try {
+-        const auto& shape = get(id);
+-        
+-        // Mesh the shape first
+-        BRepMesh_IncrementalMesh mesher(shape, linearDeflection, false, 0.5, false);
+-        
+-        StlAPI_Writer writer;
+-        writer.ASCIIMode() = ascii;
+-        
+-        std::ostringstream oss(std::ios::binary);
+-        if (!writer.Write(shape, oss)) {
+-            throw std::runtime_error("exportStl: write failed");
+-        }
+-        return oss.str();
+-    } catch (const Standard_Failure& e) {
+-        throw std::runtime_error(std::string("exportStl: ") + e.what());
+-    }
+-}
+-
+-uint32_t OcctKernel::importStl(const std::string& data) {
+-    try {
+-        // Empty data means the caller already wrote /tmp/import.stl through the Embind FS.
+-        TopoDS_Shape shape;
+-        if (data.empty()) {
+-            StlAPI_Reader reader;
+-            if (!reader.Read(shape, "/tmp/import.stl")) {
+-                throw std::runtime_error("importStl: failed to read STL data");
+-            }
+-        } else {
+-            shape = readStl(data);
+-        }
+-        
+-        if (shape.IsNull()) {
+-            throw std::runtime_error("importStl: no shape produced from STL data");
+-        }
+-        
+-        return store(shape);
+-    } catch (const Standard_Failure& e) {
+-        throw std::runtime_error(std::string("importStl: ") + e.what());
+-    }
+-}
+-
+-std::string OcctKernel::exportStlBinary(uint32_t id, double linearDeflection) {
+-    return exportStl(id, linearDeflection, false);
+-}
+-
+-uint32_t OcctKernel::importStlBinary(const std::string& data) {
+-    return importStl(data);
+-}
+-
+ std::string OcctKernel::toBREP(uint32_t id) {
+     try {
+         std::ostringstream oss(std::ios::binary);
+@@ -5326,25 +5298,6 @@ uint32_t OcctKernel::importBrepBinary(const std::string& path) {
+     }
+ }
+ 
+-std::string OcctKernel::xcafExportGLTF(uint32_t docId, double linDeflection, double angDeflection) {
+-    try {
+-        std::string glb = xcafExportGLB(docId, linDeflection, angDeflection);
+-        std::string tmpPath = "/tmp/xcaf_export.glb";
+-        FILE* f = fopen(tmpPath.c_str(), "wb");
+-        if (!f) {
+-            throw std::runtime_error("xcafExportGLTF: cannot create temp file");
+-        }
+-        size_t written = fwrite(glb.data(), 1, glb.size(), f);
+-        fclose(f);
+-        if (written != glb.size()) {
+-            throw std::runtime_error("xcafExportGLTF: short write to temp file");
+-        }
+-        return tmpPath;
+-    } catch (const Standard_Failure& e) {
+-        throw std::runtime_error(std::string("xcafExportGLTF: ") + e.what());
+-    }
+-}
+-
+ // === evolution ===
+ 
+ EvolutionData OcctKernel::extrudeWithHistory(uint32_t shapeId, double dx, double dy, double dz, std::vector<int> inputFaceHashes, int hashUpperBound) {
+@@ -6543,6 +6496,314 @@ int OcctKernel::xcafAddComponent(uint32_t docId, int parentLabelId, uint32_t sha
+     }
+ }
+ 
++namespace {
++
++TopLoc_Location makeLocationFromMatrix12(const std::vector<double>& m, const char* op) {
++    if (m.size() != 12) {
++        throw std::runtime_error(std::string(op) + ": matrix12 must contain exactly 12 numbers");
++    }
++    for (double v : m) {
++        if (!std::isfinite(v)) {
++            throw std::runtime_error(std::string(op) + ": matrix12 entries must be finite");
++        }
++    }
++    gp_Trsf trsf;
++    trsf.SetValues(m[0], m[1], m[2], m[3],
++                   m[4], m[5], m[6], m[7],
++                   m[8], m[9], m[10], m[11]);
++    return TopLoc_Location(trsf);
++}
++
++template <typename Record>
++void promotePartToAssemblyIfNeeded(Record& record,
++                                   const Handle(XCAFDoc_ShapeTool)& shapeTool,
++                                   const TDF_Label& parentLabel) {
++    if (!shapeTool->IsAssembly(parentLabel) && shapeTool->IsSimpleShape(parentLabel)) {
++        TopoDS_Shape own = shapeTool->GetShape(parentLabel);
++        bool empty = own.IsNull() || (own.ShapeType() == TopAbs_COMPOUND && own.NbChildren() == 0);
++        if (!empty) {
++            TDF_Label partLabel = shapeTool->NewShape();
++            shapeTool->SetShape(partLabel, own);
++            Handle(XCAFDoc_ColorTool) colorTool =
++                XCAFDoc_DocumentTool::ColorTool(record.doc->Main());
++            const XCAFDoc_ColorType colorTypes[] = {XCAFDoc_ColorGen, XCAFDoc_ColorSurf,
++                                                    XCAFDoc_ColorCurv};
++            auto copyColors = [&](const TDF_Label& from, const TDF_Label& to) {
++                Quantity_Color color;
++                for (XCAFDoc_ColorType type : colorTypes) {
++                    if (colorTool->GetColor(from, type, color))
++                        colorTool->SetColor(to, color, type);
++                }
++            };
++            copyColors(parentLabel, partLabel);
++            NCollection_Sequence<TDF_Label> subs;
++            XCAFDoc_ShapeTool::GetSubShapes(parentLabel, subs);
++            for (int i = 1; i <= subs.Length(); ++i) {
++                TDF_Label oldSub = subs.Value(i);
++                TopoDS_Shape subShape;
++                TDF_Label newSub;
++                if (!XCAFDoc_ShapeTool::GetShape(oldSub, subShape) ||
++                    !shapeTool->AddSubShape(partLabel, subShape, newSub) || newSub.IsNull())
++                    continue;
++                Handle(TDataStd_Name) subName;
++                if (oldSub.FindAttribute(TDataStd_Name::GetID(), subName))
++                    TDataStd_Name::Set(newSub, subName->Get());
++                copyColors(oldSub, newSub);
++                auto known = record.labelIds.find(oldSub);
++                if (known != record.labelIds.end()) {
++                    int tagId = known->second;
++                    record.labelIds.erase(known);
++                    record.labelIds.emplace(newSub, tagId);
++                    record.labelRegistry[tagId] = newSub;
++                }
++                oldSub.ForgetAllAttributes();
++            }
++            TDF_Label ownComp = shapeTool->AddComponent(parentLabel, partLabel, TopLoc_Location());
++            Handle(TDataStd_Name) nameAttr;
++            if (parentLabel.FindAttribute(TDataStd_Name::GetID(), nameAttr)) {
++                TDataStd_Name::Set(partLabel, nameAttr->Get());
++                TDataStd_Name::Set(ownComp, nameAttr->Get());
++            }
++        }
++    }
++}
++
++} // namespace
++
++int OcctKernel::xcafAddComponentMatrix(uint32_t docId, int parentLabelId, uint32_t shapeId,
++                                       std::vector<double> matrix12) {
++    try {
++        auto it = xcafDocs_.find(docId);
++        if (it == xcafDocs_.end())
++            throw std::runtime_error("xcafAddComponentMatrix: invalid document ID");
++
++        Handle(XCAFDoc_ShapeTool) shapeTool =
++            XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
++
++        TDF_Label parentLabel = lookupLabel(it->second.labelRegistry, parentLabelId);
++        const TopoDS_Shape& child = get(shapeId);
++        if (shapeTool->IsReference(parentLabel))
++            throw std::runtime_error("xcafAddComponentMatrix: parent must be a part or an assembly, not a component");
++
++        TopLoc_Location loc = makeLocationFromMatrix12(matrix12, "xcafAddComponentMatrix");
++        promotePartToAssemblyIfNeeded(it->second, shapeTool, parentLabel);
++
++        TDF_Label shapeLabel = shapeTool->AddShape(child);
++        TDF_Label compLabel = shapeTool->AddComponent(parentLabel, shapeLabel, loc);
++        if (compLabel.IsNull())
++            throw std::runtime_error("xcafAddComponentMatrix: parent must be a part or an assembly, not a component");
++        shapeTool->UpdateAssemblies();
++
++        return registerLabel(it->second, compLabel);
++    } catch (const Standard_Failure& e) {
++        throw std::runtime_error(std::string("xcafAddComponentMatrix: ") + e.what());
++    }
++}
++
++int OcctKernel::xcafAddComponentRef(uint32_t docId, int parentLabelId, int prototypeLabelId,
++                                    std::vector<double> matrix12) {
++    try {
++        auto it = xcafDocs_.find(docId);
++        if (it == xcafDocs_.end())
++            throw std::runtime_error("xcafAddComponentRef: invalid document ID");
++
++        Handle(XCAFDoc_ShapeTool) shapeTool =
++            XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
++
++        TDF_Label parentLabel = lookupLabel(it->second.labelRegistry, parentLabelId);
++        TDF_Label protoLabel = lookupLabel(it->second.labelRegistry, prototypeLabelId);
++        if (shapeTool->IsReference(parentLabel))
++            throw std::runtime_error("xcafAddComponentRef: parent must be a part or an assembly, not a component");
++        if (shapeTool->IsReference(protoLabel)) {
++            TDF_Label referred;
++            if (!shapeTool->GetReferredShape(protoLabel, referred) || referred.IsNull())
++                throw std::runtime_error("xcafAddComponentRef: prototype reference could not be resolved");
++            protoLabel = referred;
++        }
++        if (parentLabel.IsEqual(protoLabel))
++            throw std::runtime_error("xcafAddComponentRef: parent and prototype label cannot be identical");
++
++        TopLoc_Location loc = makeLocationFromMatrix12(matrix12, "xcafAddComponentRef");
++        promotePartToAssemblyIfNeeded(it->second, shapeTool, parentLabel);
++
++        TDF_Label compLabel = shapeTool->AddComponent(parentLabel, protoLabel, loc);
++        if (compLabel.IsNull())
++            throw std::runtime_error("xcafAddComponentRef: failed to add component reference");
++        shapeTool->UpdateAssemblies();
++
++        return registerLabel(it->second, compLabel);
++    } catch (const Standard_Failure& e) {
++        throw std::runtime_error(std::string("xcafAddComponentRef: ") + e.what());
++    }
++}
++
++int OcctKernel::xcafAddDatum(uint32_t docId, int shapeLabelId, const std::string& name,
++                             const std::string& description, const std::string& identification) {
++    try {
++        auto it = xcafDocs_.find(docId);
++        if (it == xcafDocs_.end())
++            throw std::runtime_error("xcafAddDatum: invalid document ID");
++        if (name.empty())
++            throw std::runtime_error("xcafAddDatum: datum name must be non-empty");
++
++        TDF_Label shapeLabel = lookupLabel(it->second.labelRegistry, shapeLabelId);
++        Handle(XCAFDoc_DimTolTool) dimTolTool =
++            XCAFDoc_DocumentTool::DimTolTool(it->second.doc->Main());
++
++        TDF_Label datumLabel = dimTolTool->AddDatum();
++        Handle(XCAFDoc_Datum) datumAttr = XCAFDoc_Datum::Set(datumLabel);
++        const std::string idStr = identification.empty() ? name : identification;
++        datumAttr->Set(new TCollection_HAsciiString(name.c_str()),
++                       new TCollection_HAsciiString(description.c_str()),
++                       new TCollection_HAsciiString(idStr.c_str()));
++        Handle(XCAFDimTolObjects_DatumObject) obj = new XCAFDimTolObjects_DatumObject();
++        obj->SetName(new TCollection_HAsciiString(name.c_str()));
++        obj->SetPosition(1);
++        if (!description.empty()) {
++            obj->SetSemanticName(new TCollection_HAsciiString(description.c_str()));
++        }
++        datumAttr->SetObject(obj);
++
++        NCollection_Sequence<TDF_Label> shapes;
++        shapes.Append(shapeLabel);
++        dimTolTool->SetDatum(shapes, datumLabel);
++
++        return registerLabel(it->second, datumLabel);
++    } catch (const Standard_Failure& e) {
++        throw std::runtime_error(std::string("xcafAddDatum: ") + e.what());
++    }
++}
++
++int OcctKernel::xcafAddGeomTolerance(uint32_t docId, int shapeLabelId, int tolType, double value,
++                                     std::vector<int> datumLabelIds, const std::string& name) {
++    try {
++        auto it = xcafDocs_.find(docId);
++        if (it == xcafDocs_.end())
++            throw std::runtime_error("xcafAddGeomTolerance: invalid document ID");
++        if (tolType < static_cast<int>(XCAFDimTolObjects_GeomToleranceType_Angularity) ||
++            tolType > static_cast<int>(XCAFDimTolObjects_GeomToleranceType_TotalRunout)) {
++            throw std::runtime_error("xcafAddGeomTolerance: tolType out of range (1..15)");
++        }
++        if (!std::isfinite(value) || value < 0.0) {
++            throw std::runtime_error("xcafAddGeomTolerance: value must be non-negative finite");
++        }
++
++        TDF_Label shapeLabel = lookupLabel(it->second.labelRegistry, shapeLabelId);
++        Handle(XCAFDoc_DimTolTool) dimTolTool =
++            XCAFDoc_DocumentTool::DimTolTool(it->second.doc->Main());
++
++        std::vector<TDF_Label> datumLabels;
++        datumLabels.reserve(datumLabelIds.size());
++        for (int datumId : datumLabelIds) {
++            TDF_Label datumLabel = lookupLabel(it->second.labelRegistry, datumId);
++            if (!dimTolTool->IsDatum(datumLabel)) {
++                throw std::runtime_error("xcafAddGeomTolerance: datumLabelId is not a datum label");
++            }
++            datumLabels.push_back(datumLabel);
++        }
++
++        TDF_Label tolLabel = dimTolTool->AddGeomTolerance();
++        Handle(XCAFDoc_GeomTolerance) tolAttr = XCAFDoc_GeomTolerance::Set(tolLabel);
++        Handle(XCAFDimTolObjects_GeomToleranceObject) obj =
++            new XCAFDimTolObjects_GeomToleranceObject();
++        obj->SetType(static_cast<XCAFDimTolObjects_GeomToleranceType>(tolType));
++        obj->SetValue(value);
++        if (!name.empty()) {
++            obj->SetSemanticName(new TCollection_HAsciiString(name.c_str()));
++        }
++        tolAttr->SetObject(obj);
++
++        dimTolTool->SetGeomTolerance(shapeLabel, tolLabel);
++        for (size_t dIdx = 0; dIdx < datumLabels.size(); ++dIdx) {
++            const TDF_Label& datumLabel = datumLabels[dIdx];
++            Handle(XCAFDoc_Datum) dAttr;
++            if (datumLabel.FindAttribute(XCAFDoc_Datum::GetID(), dAttr) && !dAttr.IsNull()) {
++                Handle(XCAFDimTolObjects_DatumObject) dObj = dAttr->GetObject();
++                if (!dObj.IsNull() && (dObj->GetPosition() <= 0 || datumLabels.size() > 1)) {
++                    dObj->SetPosition(static_cast<int>(dIdx + 1));
++                    dAttr->SetObject(dObj);
++                }
++            }
++            dimTolTool->SetDatumToGeomTol(datumLabel, tolLabel);
++        }
++
++        return registerLabel(it->second, tolLabel);
++    } catch (const Standard_Failure& e) {
++        throw std::runtime_error(std::string("xcafAddGeomTolerance: ") + e.what());
++    }
++}
++
++std::vector<XCAFGeomToleranceInfo> OcctKernel::xcafGetGeomTolerances(uint32_t docId) {
++    try {
++        auto it = xcafDocs_.find(docId);
++        if (it == xcafDocs_.end())
++            throw std::runtime_error("xcafGetGeomTolerances: invalid document ID");
++
++        Handle(XCAFDoc_DimTolTool) dimTolTool =
++            XCAFDoc_DocumentTool::DimTolTool(it->second.doc->Main());
++
++        NCollection_Sequence<TDF_Label> tolLabels;
++        dimTolTool->GetGeomToleranceLabels(tolLabels);
++
++        std::vector<XCAFGeomToleranceInfo> result;
++        result.reserve(static_cast<size_t>(tolLabels.Length()));
++
++        for (int i = 1; i <= tolLabels.Length(); ++i) {
++            const TDF_Label& tolLabel = tolLabels.Value(i);
++            Handle(XCAFDoc_GeomTolerance) tolAttr;
++            if (!tolLabel.FindAttribute(XCAFDoc_GeomTolerance::GetID(), tolAttr) || tolAttr.IsNull()) {
++                continue;
++            }
++            Handle(XCAFDimTolObjects_GeomToleranceObject) obj = tolAttr->GetObject();
++            if (obj.IsNull()) {
++                continue;
++            }
++
++            XCAFGeomToleranceInfo info;
++            info.labelId = registerLabel(it->second, tolLabel);
++            info.tolType = static_cast<int>(obj->GetType());
++            info.value = obj->GetValue();
++            Handle(TCollection_HAsciiString) semName = obj->GetSemanticName();
++            if (!semName.IsNull()) {
++                info.name = semName->ToCString();
++            }
++
++            NCollection_Sequence<TDF_Label> datumLabels;
++            XCAFDoc_DimTolTool::GetDatumWithObjectOfTolerLabels(tolLabel, datumLabels);
++            if (datumLabels.IsEmpty()) {
++                XCAFDoc_DimTolTool::GetDatumOfTolerLabels(tolLabel, datumLabels);
++            }
++            std::string joinedDatums;
++            for (int d = 1; d <= datumLabels.Length(); ++d) {
++                Handle(XCAFDoc_Datum) datumAttr;
++                if (!datumLabels.Value(d).FindAttribute(XCAFDoc_Datum::GetID(), datumAttr) ||
++                    datumAttr.IsNull()) {
++                    continue;
++                }
++                std::string dName;
++                Handle(XCAFDimTolObjects_DatumObject) dObj = datumAttr->GetObject();
++                if (!dObj.IsNull() && !dObj->GetName().IsNull()) {
++                    dName = dObj->GetName()->ToCString();
++                } else if (!datumAttr->GetName().IsNull()) {
++                    dName = datumAttr->GetName()->ToCString();
++                } else if (!datumAttr->GetIdentification().IsNull()) {
++                    dName = datumAttr->GetIdentification()->ToCString();
++                }
++                if (!dName.empty()) {
++                    if (!joinedDatums.empty()) joinedDatums.push_back(',');
++                    joinedDatums += dName;
++                }
++            }
++            info.datumNames = joinedDatums;
++            result.push_back(std::move(info));
++        }
++
++        return result;
++    } catch (const Standard_Failure& e) {
++        throw std::runtime_error(std::string("xcafGetGeomTolerances: ") + e.what());
++    }
++}
++
+ void OcctKernel::xcafSetColor(uint32_t docId, int labelId, double r, double g, double b) {
+     try {
+         auto it = xcafDocs_.find(docId);
+@@ -6809,6 +7070,7 @@ uint32_t OcctKernel::xcafImportSTEP(const std::string& stepData) {
+         reader.SetColorMode(Standard_True);
+         reader.SetNameMode(Standard_True);
+         reader.SetLayerMode(Standard_True);
++        reader.SetGDTMode(Standard_True);
+         
+         std::istringstream iss(stepData);
+         if (reader.ReadStream("xcaf_import.step", iss) != IFSelect_RetDone) {
+@@ -6829,38 +7091,6 @@ uint32_t OcctKernel::xcafImportSTEP(const std::string& stepData) {
+     }
+ }
+ 
+-std::string OcctKernel::xcafExportGLB(uint32_t docId, double linDeflection, double angDeflection) {
+-    try {
+-        auto it = xcafDocs_.find(docId);
+-        if (it == xcafDocs_.end())
+-            throw std::runtime_error("xcafExportGLB: invalid document ID");
+-        
+-        // Tessellate all shapes in the document
+-        Handle(XCAFDoc_ShapeTool) shapeTool =
+-            XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
+-        NCollection_Sequence<TDF_Label> labels;
+-        shapeTool->GetFreeShapes(labels);
+-        for (int i = 1; i <= labels.Length(); ++i) {
+-            TopoDS_Shape shape;
+-            if (shapeTool->GetShape(labels.Value(i), shape)) {
+-                BRepMesh_IncrementalMesh mesh(shape, linDeflection, Standard_False, angDeflection,
+-                                              Standard_True);
+-            }
+-        }
+-        
+-        NCollection_IndexedDataMap<TCollection_AsciiString, TCollection_AsciiString> fileInfo;
+-        return writeToMemory(".glb", [&](const TCollection_AsciiString& url) {
+-            Handle(RWGltf_CafWriter) writer = new RWGltf_CafWriter(url, Standard_True);
+-            writer->SetTransformationFormat(RWGltf_WriterTrsfFormat_Compact);
+-            if (!writer->Perform(it->second.doc, fileInfo, Message_ProgressRange())) {
+-                throw std::runtime_error("xcafExportGLB: write failed");
+-            }
+-        });
+-    } catch (const Standard_Failure& e) {
+-        throw std::runtime_error(std::string("xcafExportGLB: ") + e.what());
+-    }
+-}
+-
+ // === marshal ===
+ 
+ uint32_t OcctKernel::allocBytes(int byteCount) {
+diff --git i/facade/include/occt_kernel.h w/facade/include/occt_kernel.h
+index 723116d..1cfe726 100644
+--- i/facade/include/occt_kernel.h
++++ w/facade/include/occt_kernel.h
+@@ -30,9 +30,6 @@ class GProp_GProps;
+ const Handle(TDocStd_Application) & getXCAFApp();
+ TDF_Label lookupLabel(const std::map<int, TDF_Label>& registry, int labelId);
+ 
+-// STL bytes to a face soup, as StlAPI_Reader reads a file; a null shape on failure.
+-TopoDS_Shape readStl(const std::string& data);
+-
+ // Mass properties that stay accurate on freeform faces. BRepGProp's default
+ // fixed-order Gauss quadrature can be off by percent on BSpline geometry, so
+ // those faces integrate adaptively; elementary faces keep the exact fast path.
+@@ -324,18 +321,28 @@ struct XCAFLabelInfo {
+     uint32_t shapeId = 0;
+ };
+ 
++/// XCAF geometric tolerance info returned from X-04 DimTol queries.
++struct XCAFGeomToleranceInfo {
++    int labelId = 0;
++    int tolType = 0;
++    double value = 0.0;
++    std::string name;
++    std::string datumNames;
++};
++
+ /// Arena-based OCCT kernel — full brepjs KernelAdapter coverage.
+ class OcctKernel {
+   public:
+     OcctKernel();
+     ~OcctKernel();
+ 
+-    // --- Arena management ---
++    // --- Arena & ThreadPool management ---
+     void release(uint32_t id);
+     void releaseAll();
+     uint32_t getShapeCount();
+     uint32_t checkpoint();
+     void releaseSince(uint32_t mark);
++    void shutdownThreadPool();
+ 
+     // --- Primitives ---
+     uint32_t makeBox(double dx, double dy, double dz);
+@@ -529,10 +536,6 @@ class OcctKernel {
+     std::string exportStepWithUnit(uint32_t id, const std::string& unit);
+     std::string exportStepWithOptions(uint32_t id, const std::string& unit,
+                                       const std::string& schema);
+-    uint32_t importStl(const std::string& data);
+-    std::string exportStl(uint32_t id, double linearDeflection, bool ascii);
+-    std::string exportStlBinary(uint32_t id, double linearDeflection);
+-    uint32_t importStlBinary(const std::string& data);
+     std::string toBREP(uint32_t id);
+     uint32_t fromBREP(const std::string& data);
+     std::string exportBrepBinary(uint32_t id);
+@@ -702,6 +705,15 @@ class OcctKernel {
+     int xcafAddAssembly(uint32_t docId, uint32_t shapeId);
+     int xcafAddComponent(uint32_t docId, int parentLabelId, uint32_t shapeId, double tx, double ty,
+                          double tz, double rx, double ry, double rz);
++    int xcafAddComponentMatrix(uint32_t docId, int parentLabelId, uint32_t shapeId,
++                               std::vector<double> matrix12);
++    int xcafAddComponentRef(uint32_t docId, int parentLabelId, int prototypeLabelId,
++                            std::vector<double> matrix12);
++    int xcafAddDatum(uint32_t docId, int shapeLabelId, const std::string& name,
++                     const std::string& description, const std::string& identification);
++    int xcafAddGeomTolerance(uint32_t docId, int shapeLabelId, int tolType, double value,
++                             std::vector<int> datumLabelIds, const std::string& name);
++    std::vector<XCAFGeomToleranceInfo> xcafGetGeomTolerances(uint32_t docId);
+     void xcafSetColor(uint32_t docId, int labelId, double r, double g, double b);
+     void xcafSetName(uint32_t docId, int labelId, const std::string& name);
+     XCAFLabelInfo xcafGetLabelInfo(uint32_t docId, int labelId);
+@@ -716,8 +728,6 @@ class OcctKernel {
+     std::string xcafExportSTEPWithOptions(uint32_t docId, const std::string& unit,
+                                           const std::string& schema);
+     uint32_t xcafImportSTEP(const std::string& stepData);
+-    std::string xcafExportGLTF(uint32_t docId, double linDeflection, double angDeflection);
+-    std::string xcafExportGLB(uint32_t docId, double linDeflection, double angDeflection);
+ 
+     // --- Surface-based edge/face ---
+     uint32_t makeFaceOnSurface(uint32_t faceId, uint32_t wireId);
+diff --git i/facade/src/kernel.cpp w/facade/src/kernel.cpp
+index 0114bbe..4983b6b 100644
+--- i/facade/src/kernel.cpp
++++ w/facade/src/kernel.cpp
+@@ -46,19 +46,22 @@
+ #include <Geom_BezierSurface.hxx>
+ #include <Geom_Curve.hxx>
+ #include <Geom_Line.hxx>
++#include <Geom_Plane.hxx>
+ #include <Geom_Surface.hxx>
+ #include <Geom_TrimmedCurve.hxx>
+ #include <IFSelect_ReturnStatus.hxx>
+ #include <Message_ProgressRange.hxx>
+ #include <NCollection_Array1.hxx>
+ #include <NCollection_Array2.hxx>
++#include <NCollection_IndexedDataMap.hxx>
++#include <NCollection_List.hxx>
+ #include <NCollection_Vec3.hxx>
+ #include <OSD.hxx>
+ #include <OSD_FileSystem.hxx>
++#include <OSD_ThreadPool.hxx>
+ #include <Poly_Triangle.hxx>
+ #include <Poly_Triangulation.hxx>
+ #include <Precision.hxx>
+-#include <RWStl_Reader.hxx>
+ #include <STEPCAFControl_Writer.hxx>
+ #include <STEPControl_StepModelType.hxx>
+ #include <STEPControl_Writer.hxx>
+@@ -137,77 +140,18 @@ TDF_Label lookupLabel(const std::map<int, TDF_Label>& registry, int labelId) {
+     return it->second;
+ }
+ 
+-// --- STL import ---
++// --- ThreadPool shutdown & mimalloc mallinfo shim ---
+ 
+-namespace {
++#ifdef __EMSCRIPTEN__
++#include <malloc.h>
++extern "C" struct mallinfo mallinfo(void) {
++    struct mallinfo mi = {};
++    return mi;
++}
++#endif
+ 
+-// The reader RWStl::ReadFile uses, which OCCT keeps private. RWStl's exported
+-// stream readers are no substitute: they pick ASCII by a "solid" prefix alone,
+-// which misreads binary files whose 80-byte header starts the same way, and
+-// they stop after the first solid of a multi-domain file.
+-class StlMeshReader : public RWStl_Reader {
+-  public:
+-    int AddNode(const gp_XYZ& point) override {
+-        nodes_.push_back(point);
+-        return static_cast<int>(nodes_.size());
+-    }
+-
+-    void AddTriangle(int n1, int n2, int n3) override {
+-        triangles_.emplace_back(n1, n2, n3);
+-    }
+-
+-    Handle(Poly_Triangulation) triangulation() const {
+-        if (triangles_.empty()) {
+-            return {};
+-        }
+-        Handle(Poly_Triangulation) mesh = new Poly_Triangulation(
+-            static_cast<int>(nodes_.size()), static_cast<int>(triangles_.size()), false);
+-        for (size_t i = 0; i < nodes_.size(); ++i) {
+-            mesh->SetNode(static_cast<int>(i) + 1, nodes_[i]);
+-        }
+-        for (size_t i = 0; i < triangles_.size(); ++i) {
+-            mesh->SetTriangle(static_cast<int>(i) + 1, triangles_[i]);
+-        }
+-        return mesh;
+-    }
+-
+-  private:
+-    std::vector<gp_XYZ> nodes_;
+-    std::vector<Poly_Triangle> triangles_;
+-};
+-
+-// 80-byte header + 4-byte facet count + one 50-byte facet.
+-constexpr size_t kStlMinBinarySize = 134;
+-
+-} // namespace
+-
+-TopoDS_Shape readStl(const std::string& data) {
+-    std::istringstream stream(data, std::ios::binary);
+-    StlMeshReader reader;
+-    // RWStl_Reader::Read without the file open: the same format probe, then
+-    // one pass per concatenated solid, all merged into a single mesh.
+-    const bool ascii = data.size() < kStlMinBinarySize || reader.IsAscii(stream, true);
+-    const std::streampos end(static_cast<std::streamoff>(data.size()));
+-    Standard_ReadLineBuffer buffer(1024);
+-    while (stream.good()) {
+-        const bool ok = ascii ? reader.ReadAscii(stream, buffer, end, Message_ProgressRange())
+-                              : reader.ReadBinary(stream, Message_ProgressRange());
+-        if (!ok) {
+-            break;
+-        }
+-        stream >> std::ws;
+-    }
+-
+-    Handle(Poly_Triangulation) mesh = reader.triangulation();
+-    if (mesh.IsNull()) {
+-        return {};
+-    }
+-    BRepBuilderAPI_MakeShapeOnMesh converter(mesh);
+-    converter.Build();
+-    if (!converter.IsDone()) {
+-        return {};
+-    }
+-    return converter.Shape();
++void OcctKernel::shutdownThreadPool() {
++    OSD_ThreadPool::DefaultPool()->Init(1);
+ }
+ 
+ // --- In-memory files ---
+@@ -748,9 +692,123 @@ bool StraightenedLoft::IsDeleted(const TopoDS_Shape& shape) {
+ 
+ TopoDS_Shape unifyCopy(const TopoDS_Shape& shape, const UnifyOptions& options,
+                        Handle(BRepTools_History) * history) {
++    // Fast conservative O(E+V) pre-check: ShapeUpgrade_UnifySameDomain can only merge
++    // adjacent faces sharing an edge on the same underlying surface, or two collinear/same-curve
++    // edges meeting at a 2-valent vertex. When every shared edge joins distinct non-coplanar
++    // planes and every 2-valent vertex joins non-collinear lines, nothing can merge.
++    const double angTol =
++        options.angularTolerance > 0.0 ? options.angularTolerance : Precision::Angular();
++    const double cosThresh = std::cos(std::min(0.7853981633974483, std::max(angTol * 2.0, 1e-3)));
++    bool mayUnify = false;
++    bool copyGeom = false;
++
++    NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
++        edgeToFaces;
++    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeToFaces);
++    for (int i = 1; i <= edgeToFaces.Extent() && !mayUnify; ++i) {
++        const NCollection_List<TopoDS_Shape>& faces = edgeToFaces.FindFromIndex(i);
++        if (faces.Extent() < 2)
++            continue;
++        std::vector<gp_Dir> normals;
++        normals.reserve(static_cast<size_t>(faces.Extent()));
++        std::vector<TopoDS_Shape> seenFaces;
++        for (const TopoDS_Shape& fs : faces) {
++            bool dup = false;
++            for (const TopoDS_Shape& prev : seenFaces) {
++                if (prev.IsSame(fs)) {
++                    dup = true;
++                    break;
++                }
++            }
++            if (dup)
++                continue;
++            seenFaces.push_back(fs);
++            TopLoc_Location loc;
++            const Handle(Geom_Surface) surf = BRep_Tool::Surface(TopoDS::Face(fs), loc);
++            if (surf.IsNull() || !surf->IsKind(STANDARD_TYPE(Geom_Plane))) {
++                mayUnify = true;
++                break;
++            }
++            gp_Dir n = Handle(Geom_Plane)::DownCast(surf)->Axis().Direction();
++            if (!loc.IsIdentity())
++                n.Transform(loc.Transformation());
++            for (const gp_Dir& prevN : normals) {
++                if (std::abs(n.Dot(prevN)) >= cosThresh) {
++                    mayUnify = true;
++                    break;
++                }
++            }
++            if (mayUnify)
++                break;
++            normals.push_back(n);
++        }
++    }
++
++    if (!mayUnify) {
++        NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>,
++                                   TopTools_ShapeMapHasher>
++            vertToEdges;
++        TopExp::MapShapesAndAncestors(shape, TopAbs_VERTEX, TopAbs_EDGE, vertToEdges);
++        for (int i = 1; i <= vertToEdges.Extent() && !mayUnify; ++i) {
++            const NCollection_List<TopoDS_Shape>& edges = vertToEdges.FindFromIndex(i);
++            std::vector<TopoDS_Edge> distinctEdges;
++            distinctEdges.reserve(static_cast<size_t>(edges.Extent()));
++            for (const TopoDS_Shape& es : edges) {
++                const TopoDS_Edge& e = TopoDS::Edge(es);
++                if (BRep_Tool::Degenerated(e)) {
++                    mayUnify = true;
++                    break;
++                }
++                bool dup = false;
++                for (const TopoDS_Edge& prev : distinctEdges) {
++                    if (prev.IsSame(e)) {
++                        dup = true;
++                        break;
++                    }
++                }
++                if (!dup)
++                    distinctEdges.push_back(e);
++            }
++            if (mayUnify)
++                break;
++            if (distinctEdges.size() != 2)
++                continue;
++            gp_Dir dirs[2];
++            for (int k = 0; k < 2; ++k) {
++                TopLoc_Location loc;
++                double first = 0.0, last = 0.0;
++                const Handle(Geom_Curve) c = BRep_Tool::Curve(distinctEdges[k], loc, first, last);
++                if (c.IsNull() || !c->IsKind(STANDARD_TYPE(Geom_Line))) {
++                    mayUnify = true;
++                    break;
++                }
++                dirs[k] = Handle(Geom_Line)::DownCast(c)->Position().Direction();
++                if (!loc.IsIdentity())
++                    dirs[k].Transform(loc.Transformation());
++            }
++            if (!mayUnify && std::abs(dirs[0].Dot(dirs[1])) >= cosThresh)
++                mayUnify = true;
++        }
++    }
++
++    if (!mayUnify) {
++        if (history != nullptr)
++            *history = new BRepTools_History();
++        return shape;
++    }
++
+     // The merge only reads geometry, except that joining BSplines can make one of
+-    // their surfaces periodic in place, so only then is the geometry copied too.
+-    SharedCopy copy(shape, options.concatBSplines);
++    // their surfaces periodic in place, so only copy geometry when BSpline surfaces exist.
++    if (options.concatBSplines) {
++        for (TopExp_Explorer exp(shape, TopAbs_FACE); exp.More(); exp.Next()) {
++            const Handle(Geom_Surface) s = BRep_Tool::Surface(TopoDS::Face(exp.Current()));
++            if (!s.IsNull() && s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) {
++                copyGeom = true;
++                break;
++            }
++        }
++    }
++    SharedCopy copy(shape, copyGeom);
+     ShapeUpgrade_UnifySameDomain unifier(copy.Shape(), Standard_True, Standard_True,
+                                          options.concatBSplines);
+     if (options.linearTolerance > 0.0)

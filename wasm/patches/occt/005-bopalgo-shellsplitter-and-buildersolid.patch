@@ -1,0 +1,292 @@
+diff --git i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_BuilderSolid.cxx w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_BuilderSolid.cxx
+index 36e1f9bc..b8bfeae2 100644
+--- i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_BuilderSolid.cxx
++++ w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_BuilderSolid.cxx
+@@ -42,8 +42,11 @@
+ #include <TopoDS_Solid.hxx>
+ #include <TopTools_ShapeMapHasher.hxx>
+ #include <NCollection_IndexedDataMap.hxx>
++#include <OSD_Parallel.hxx>
+ #include <Standard_Integer.hxx>
+ #include <NCollection_Map.hxx>
++#include <cstdint>
++#include <vector>
+ 
+ //
+ static bool IsGrowthShell(const TopoDS_Shape&,
+@@ -410,20 +413,41 @@ void BOPAlgo_BuilderSolid::PerformAreas(const Message_ProgressRange& theRange)
+ 
+   // Analyze the shells
+   Message_ProgressScope aPSClass(aMainScope.Next(5), "Classify solids", myLoops.Extent());
+-  NCollection_List<TopoDS_Shape>::Iterator aItLL(myLoops);
+-  for (; aItLL.More(); aItLL.Next(), aPSClass.Next())
++  std::vector<TopoDS_Shape> aLoopsVec;
++  aLoopsVec.reserve(static_cast<size_t>(myLoops.Extent()));
++  for (NCollection_List<TopoDS_Shape>::Iterator aItLL(myLoops); aItLL.More(); aItLL.Next())
++  {
++    aLoopsVec.push_back(aItLL.Value());
++  }
++
++  // Classify shell orientation in parallel when enabled: IsHole constructs a local
++  // BRepClass3d_SolidClassifier per shell and performs read-only queries on the shell geometry.
++  std::vector<uint8_t> aPrecomputedHole;
++  if (myRunParallel && aLoopsVec.size() > 1)
++  {
++    aPrecomputedHole.assign(aLoopsVec.size(), 0);
++    OSD_Parallel::For(0,
++                      static_cast<int>(aLoopsVec.size()),
++                      [&](int theIdx) {
++                        aPrecomputedHole[static_cast<size_t>(theIdx)] =
++                          IsHole(aLoopsVec[static_cast<size_t>(theIdx)]) ? 1 : 0;
++                      },
++                      false);
++  }
++
++  for (size_t aIdx = 0; aIdx < aLoopsVec.size(); ++aIdx, aPSClass.Next())
+   {
+     if (UserBreak(aPSClass))
+     {
+       return;
+     }
+-    const TopoDS_Shape& aShell = aItLL.Value();
++    const TopoDS_Shape& aShell = aLoopsVec[aIdx];
+ 
+     bool bIsGrowth = IsGrowthShell(aShell, aMHF);
+     if (!bIsGrowth)
+     {
+       // Fast check did not give the result, run classification
+-      bIsGrowth = !IsHole(aShell);
++      bIsGrowth = !aPrecomputedHole.empty() ? (aPrecomputedHole[aIdx] == 0) : !IsHole(aShell);
+     }
+ 
+     // Save the solid
+diff --git i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Builder_3.cxx w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Builder_3.cxx
+index 8ee5969f..9fd81c4e 100644
+--- i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Builder_3.cxx
++++ w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Builder_3.cxx
+@@ -756,8 +756,28 @@ void BOPAlgo_Builder::FillInternalShapes(const Message_ProgressRange& theRange)
+         aMSI.Add(aSi);
+       }
+     }
+-    //
+-    // build aux map from splits of solids
++  } // for (i=0; i<aNbS; ++i) {
++  //
++  // Fast exit when there are no internal shapes to settle into solids, avoiding
++  // building three full ancestor maps across every split solid.
++  if (aMSI.IsEmpty())
++  {
++    return;
++  }
++  //
++  // build aux map from splits of solids
++  for (i = 0; i < aNbS; ++i)
++  {
++    const BOPDS_ShapeInfo& aSI = myDS->ShapeInfo(i);
++    if (aSI.ShapeType() != TopAbs_SOLID)
++    {
++      continue;
++    }
++    if (UserBreak(aPS))
++    {
++      return;
++    }
++    const TopoDS_Shape& aS = aSI.Shape();
+     if (myImages.IsBound(aS))
+     {
+       const NCollection_List<TopoDS_Shape>& aLSp = myImages.Find(aS);
+diff --git i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_ShellSplitter.cxx w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_ShellSplitter.cxx
+index 1416925a..91317a17 100644
+--- i/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_ShellSplitter.cxx
++++ w/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_ShellSplitter.cxx
+@@ -33,6 +33,10 @@
+ #include <NCollection_IndexedDataMap.hxx>
+ #include <NCollection_IndexedMap.hxx>
+ #include <NCollection_Map.hxx>
++#include <TopAbs.hxx>
++#include <memory>
++#include <unordered_map>
++#include <vector>
+ 
+ //
+ static void MakeShell(const NCollection_List<TopoDS_Shape>&, TopoDS_Shell&);
+@@ -247,6 +251,66 @@ void BOPAlgo_ShellSplitter::SplitBlock(BOPTools_ConnexityBlock& aCB)
+   const int aNbShapes      = aLFConnected.Extent();
+   bool      bAllFacesTaken = false;
+   //
++  // Lazy per-(face TShape, orientation) edge index replacing O(edges_per_face) TopExp_Explorer
++  // scans inside BOPTools_AlgoTools::GetEdgeOff. Key includes TopAbs_Orientation because reversed
++  // faces flip edge orientations during exploration.
++  struct FaceOrientKey
++  {
++    const TopoDS_TShape* ts;
++    int                  orient;
++    bool operator==(const FaceOrientKey& o) const noexcept
++    {
++      return ts == o.ts && orient == o.orient;
++    }
++  };
++  struct FaceOrientHash
++  {
++    size_t operator()(const FaceOrientKey& k) const noexcept
++    {
++      return std::hash<const void*>{}(k.ts) ^ (static_cast<size_t>(k.orient) * 2654435761u);
++    }
++  };
++  struct FaceEdgeBucket
++  {
++    std::unordered_map<const TopoDS_TShape*, std::vector<TopoDS_Edge>> byTShape;
++  };
++  std::unordered_map<FaceOrientKey, std::unique_ptr<FaceEdgeBucket>, FaceOrientHash> aFaceEdgeCache;
++  auto fastGetEdgeOff = [&](const TopoDS_Edge& theE1,
++                            const TopoDS_Face& theF2,
++                            TopoDS_Edge&       theE2) -> bool {
++    if (!theF2.Location().IsIdentity())
++    {
++      return BOPTools_AlgoTools::GetEdgeOff(theE1, theF2, theE2);
++    }
++    const FaceOrientKey aFKey{theF2.TShape().get(), static_cast<int>(theF2.Orientation())};
++    auto itF = aFaceEdgeCache.find(aFKey);
++    if (itF == aFaceEdgeCache.end())
++    {
++      auto aBucket = std::make_unique<FaceEdgeBucket>();
++      for (TopExp_Explorer anExp(theF2, TopAbs_EDGE); anExp.More(); anExp.Next())
++      {
++        const TopoDS_Edge& aEF2 = TopoDS::Edge(anExp.Current());
++        aBucket->byTShape[aEF2.TShape().get()].push_back(aEF2);
++      }
++      itF = aFaceEdgeCache.emplace(aFKey, std::move(aBucket)).first;
++    }
++    const TopAbs_Orientation aOr1C = TopAbs::Reverse(theE1.Orientation());
++    auto itE = itF->second->byTShape.find(theE1.TShape().get());
++    if (itE == itF->second->byTShape.end())
++    {
++      return false;
++    }
++    for (const TopoDS_Edge& aEF2 : itE->second)
++    {
++      if (aEF2.IsSame(theE1) && aEF2.Orientation() == aOr1C)
++      {
++        theE2 = aEF2;
++        return true;
++      }
++    }
++    return false;
++  };
++
+   // Build the shells
+   aItF.Initialize(aLFConnected);
+   for (i = 1; aItF.More() && !bAllFacesTaken; aItF.Next(), ++i)
+@@ -325,7 +389,7 @@ void BOPAlgo_ShellSplitter::SplitBlock(BOPTools_ConnexityBlock& aCB)
+           }
+           //
+           // find current edge in the face
+-          if (!BOPTools_AlgoTools::GetEdgeOff(aE, aFL, aEL))
++          if (!fastGetEdgeOff(aE, aFL, aEL))
+           {
+             continue;
+           }
+@@ -451,6 +515,56 @@ void RefineShell(TopoDS_Shell&                                              theS
+   {
+     return;
+   }
++  // Build a per-(face TShape, orientation) edge lookup table once for all faces in theShell
++  // instead of calling O(edges_per_face) FindShape / TopExp_Explorer 4 times per edge.
++  struct RefFaceKey
++  {
++    const TopoDS_TShape* ts;
++    int                  orient;
++    bool operator==(const RefFaceKey& o) const noexcept { return ts == o.ts && orient == o.orient; }
++  };
++  struct RefFaceHash
++  {
++    size_t operator()(const RefFaceKey& k) const noexcept
++    {
++      return std::hash<const void*>{}(k.ts) ^ (static_cast<size_t>(k.orient) * 2654435761u);
++    }
++  };
++  struct RefFaceBucket
++  {
++    std::unordered_map<const TopoDS_TShape*, std::vector<TopoDS_Edge>> byTShape;
++  };
++  std::unordered_map<RefFaceKey, std::unique_ptr<RefFaceBucket>, RefFaceHash> aRefCache;
++  auto findEdgeInFace = [&](const TopoDS_Edge& theE, const TopoDS_Face& theF) -> TopoDS_Shape {
++    if (!theF.Location().IsIdentity())
++    {
++      return FindShape(theE, theF);
++    }
++    const RefFaceKey aKey{theF.TShape().get(), static_cast<int>(theF.Orientation())};
++    auto itF = aRefCache.find(aKey);
++    if (itF == aRefCache.end())
++    {
++      auto aBucket = std::make_unique<RefFaceBucket>();
++      for (TopExp_Explorer anExp(theF, TopAbs_EDGE); anExp.More(); anExp.Next())
++      {
++        const TopoDS_Edge& aEF = TopoDS::Edge(anExp.Current());
++        aBucket->byTShape[aEF.TShape().get()].push_back(aEF);
++      }
++      itF = aRefCache.emplace(aKey, std::move(aBucket)).first;
++    }
++    auto itE = itF->second->byTShape.find(theE.TShape().get());
++    if (itE != itF->second->byTShape.end())
++    {
++      for (const TopoDS_Edge& aEF : itE->second)
++      {
++        if (aEF.IsSame(theE))
++        {
++          return aEF;
++        }
++      }
++    }
++    return TopoDS_Shape();
++  };
+   //
+   // Find edges with more than 2 adjacent faces - branch edges -
+   // edges on which the input shell should be split
+@@ -472,14 +586,22 @@ void RefineShell(TopoDS_Shell&                                              theS
+       const TopoDS_Face& aF1 = TopoDS::Face(aLF.First());
+       const TopoDS_Face& aF2 = TopoDS::Face(aLF.Last());
+ 
+-      TopoDS_Shape aE1 = FindShape(aE, aF1);
+-      TopoDS_Shape aE2 = FindShape(aE, aF2);
++      TopoDS_Shape aE1 = findEdgeInFace(aE, aF1);
++      TopoDS_Shape aE2 = findEdgeInFace(aE, aF2);
+ 
+       if (aE1.Orientation() == aE2.Orientation())
+       {
+         aMEStop.Add(aE);
+         continue;
+       }
++      int aNbF = 2;
++      if (!aE1.IsNull() && aE1.Orientation() == TopAbs_INTERNAL) ++aNbF;
++      if (!aE2.IsNull() && aE2.Orientation() == TopAbs_INTERNAL) ++aNbF;
++      if (aNbF > 2)
++      {
++        aMEStop.Add(aE);
++      }
++      continue;
+     }
+     //
+     // check for internal edges - count faces, in which the edge
+@@ -490,18 +612,10 @@ void RefineShell(TopoDS_Shell&                                              theS
+     {
+       const TopoDS_Face& aF = TopoDS::Face(aItLF.Value());
+       ++aNbF;
+-      TopExp_Explorer aExp(aF, TopAbs_EDGE);
+-      for (; aExp.More(); aExp.Next())
++      TopoDS_Shape aEF = findEdgeInFace(aE, aF);
++      if (!aEF.IsNull() && aEF.Orientation() == TopAbs_INTERNAL)
+       {
+-        const TopoDS_Shape& aEF = aExp.Current();
+-        if (aEF.IsSame(aE))
+-        {
+-          if (aEF.Orientation() == TopAbs_INTERNAL)
+-          {
+-            ++aNbF;
+-          }
+-          break;
+-        }
++        ++aNbF;
+       }
+     }
+     //
